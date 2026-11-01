@@ -24,11 +24,44 @@ import groovy.transform.CompileStatic
  * exit status after the command (in the same shell) records it after the post hooks ran.
  * A layer without hooks renders as its inner part unchanged, so commands without hooks are
  * exactly as before.
+ * <p>
+ * If a {@link ContainerBoundary} is set, the rendered <code>INNER</code> layer is launched in
+ * the container from the <code>JOB</code> layer. Without one, both layers run in the job shell.
  */
 @CompileStatic
 class CommandLayers {
 
     private final Map<CommandLayer, List<ShellHook>> hooks = new EnumMap<CommandLayer, List<ShellHook>>(CommandLayer)
+
+    private ContainerBoundary boundary
+
+    private final Set<String> mounts = new LinkedHashSet<String>()
+
+    ContainerBoundary getBoundary() {
+        return boundary
+    }
+
+    /**
+     * Run the INNER layer in a container. Only one boundary per command is supported.
+     */
+    void setBoundary(ContainerBoundary boundary) {
+        if(this.boundary != null && boundary != null)
+            throw new IllegalStateException("Command already runs in a $this.boundary.name container, cannot also run it in a $boundary.name container")
+        this.boundary = boundary
+    }
+
+    /**
+     * Request that a host path is available at the same path in the container, if the
+     * command runs in one. The path must exist when the container is launched (a JOB
+     * pre hook may create it).
+     */
+    void addMount(String path) {
+        mounts.add(path)
+    }
+
+    Set<String> getMounts() {
+        return Collections.unmodifiableSet(mounts)
+    }
 
     void add(CommandLayer layer, ShellHook hook) {
         List<ShellHook> layerHooks = hooks[layer]
@@ -43,8 +76,11 @@ class CommandLayers {
         return Collections.unmodifiableList(hooks[layer] ?: (List<ShellHook>)[])
     }
 
+    /**
+     * @return  true if rendering would leave the command unchanged
+     */
     boolean isEmpty() {
-        return hooks.values().every { it.isEmpty() }
+        return boundary == null && hooks.values().every { it.isEmpty() }
     }
 
     /**
@@ -52,11 +88,10 @@ class CommandLayers {
      * @return  the text to execute, with the hooks of every layer around the command
      */
     String render(String command) {
-        String result = command
-        for(CommandLayer layer in CommandLayer.values().reverse()) {
-            result = renderLayer(layer, result)
-        }
-        return result
+        String result = renderLayer(CommandLayer.INNER, command)
+        if(boundary != null)
+            result = boundary.render(result, mounts)
+        return renderLayer(CommandLayer.JOB, result)
     }
 
     private String renderLayer(CommandLayer layer, String inner) {

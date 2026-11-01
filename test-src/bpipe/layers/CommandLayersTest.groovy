@@ -112,6 +112,53 @@ class CommandLayersTest {
         assert lines == ['command', 'post', 'recorded 2']
     }
 
+    /**
+     * A boundary that runs the inner layer in a separate sh process
+     */
+    static class SubshellBoundary extends ContainerBoundary {
+        String getName() { 'subshell' }
+        String launchCommand(Collection<String> mounts) {
+            return ERREXIT_DETECT + 'sh $' + ERREXIT_VAR
+        }
+    }
+
+    @Test
+    void 'inner layer runs across the boundary with job hooks outside'() {
+        CommandLayers layers = hooks(
+            (CommandLayer.JOB): [['echo job-pre; OUTSIDE=yes', 'echo "job-post $__bpipe_rc"']],
+            (CommandLayer.INNER): [['echo inner-pre', 'echo "inner-post $__bpipe_rc"']]
+        )
+        layers.boundary = new SubshellBoundary()
+        assert !layers.isEmpty()
+
+        for(List<String> shell in SHELLS) {
+            Map r = run(layers, 'echo "command ${OUTSIDE:-unset}"\nexit 4', shell)
+            assert r.exit == 4 : "$shell: $r.output"
+            assert r.lines == ['job-pre', 'inner-pre', 'command unset', 'inner-post 4', 'job-post 4'] : shell
+        }
+    }
+
+    @Test
+    void 'a boundary without hooks still renders'() {
+        CommandLayers layers = new CommandLayers()
+        layers.boundary = new SubshellBoundary()
+        assert layers.render('echo hi') == ContainerBoundary.ERREXIT_DETECT + "sh \$__bpipe_errexit <<'BPIPE_CONTAINER_EOF'\necho hi\nBPIPE_CONTAINER_EOF\n"
+        assert run(layers, 'echo hi', ['sh']).lines == ['hi']
+    }
+
+    @Test
+    void 'only one boundary can be set'() {
+        CommandLayers layers = new CommandLayers()
+        layers.boundary = new SubshellBoundary()
+        try {
+            layers.boundary = new SubshellBoundary()
+            assert false : 'second boundary should be rejected'
+        }
+        catch(IllegalStateException e) {
+            assert e.message.contains('subshell')
+        }
+    }
+
     @Test
     void 'heredocs in hooks and command are preserved'() {
         CommandLayers layers = hooks((CommandLayer.JOB): [['cat <<EOF\npre-doc\nEOF', 'cat <<EOF\npost-doc\nEOF']])
