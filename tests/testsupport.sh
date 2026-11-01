@@ -41,6 +41,15 @@ function runtest() {
 	bpipe test test.groovy $* > test.out 2>&1
 }
 
+# Skip (pass) the calling test if no usable docker daemon is available
+function requires_docker() {
+    if ! docker info > /dev/null 2>&1;
+    then
+        echo "SKIPPED: docker is not available"
+        exit 0
+    fi
+}
+
 function exists() {
   for i in $*;
   do
