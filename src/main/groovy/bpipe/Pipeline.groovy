@@ -1136,7 +1136,7 @@ public class Pipeline implements ResourceRequestor {
                                     id(regionVal.id)
                                 }
                             }
-                            content(cmd.command)
+                            content(cmd.displayCommand)
                             start(new Date(cmd.startTimeMs).format(DATE_FORMAT))
                             end(new Date(cmd.stopTimeMs).format(DATE_FORMAT))
                             resources {

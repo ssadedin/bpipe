@@ -83,6 +83,18 @@ class Command implements Serializable {
     transient bpipe.layers.CommandLayers layers = new bpipe.layers.CommandLayers()
     
     /**
+     * The command as shown to users (messages, logs, output meta data): the text before
+     * staging and layers (eg: a container launcher) were applied to {@link #command}.
+     * Null until the command is prepared; then {@link #getDisplayCommand} falls back to
+     * {@link #command}.
+     */
+    String displayCommand
+    
+    String getDisplayCommand() {
+        return this.@displayCommand ?: this.@command
+    }
+    
+    /**
      * When the command was initiated (eg: queued in a queuing system)
      */
     long createTimeMs

@@ -2349,7 +2349,7 @@ class PipelineContext {
             
         log.info "Command $c.id in branch $branch failed with exit code $c.exitCode"
         
-        String message = "Command $c.id in stage $stageName failed with exit status = $c.exitCode : \n\n$c.command"
+        String message = "Command $c.id in stage $stageName failed with exit status = $c.exitCode : \n\n$c.displayCommand"
         throw new CommandFailedException(message, this, c)
       }
       
@@ -2560,7 +2560,7 @@ class PipelineContext {
         }
         
         void writeLog() {
-            CommandLog.cmdLog.write(toWaitFor.command)
+            CommandLog.cmdLog.write(toWaitFor.displayCommand)
         }
     }
     
@@ -2798,7 +2798,7 @@ class PipelineContext {
           // If deferred then the thread count is not allocated yet, so we can't 
           // write the log line yet
           if(!deferred)
-              CommandLog.cmdLog.write(command.command)
+              CommandLog.cmdLog.write(command.displayCommand)
       }
           
       // log.info "Command $command.id started with resources " + this.usedResources
@@ -3005,7 +3005,7 @@ class PipelineContext {
                     waitCommand.exitCode = waitCommand.executor.waitFor()
                     this.commandManager.cleanup(waitCommand.id)
                     if(waitCommand.exitCode != 0) {
-                        throw new PipelineError("Resumed command $waitCommand.id failed with error $waitCommand.exitCode:\n\n$waitCommand.command")
+                        throw new PipelineError("Resumed command $waitCommand.id failed with error $waitCommand.exitCode:\n\n$waitCommand.displayCommand")
                     }
                 }
                 else {

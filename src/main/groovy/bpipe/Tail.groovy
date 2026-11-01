@@ -265,7 +265,7 @@ class Tail {
             }
 
             println ""
-            println "Command ".padRight(leftWidth) + " : " + cmd.command
+            println "Command ".padRight(leftWidth) + " : " + cmd.displayCommand
             println "Started ".padRight(leftWidth) + " : " + startTime?:'Unknown'
             println "Stopped ".padRight(leftWidth) + " : " + stopTime?:'Unknown'
             println "Exit Code ".padRight(leftWidth) + " : " + cmd.exitCode

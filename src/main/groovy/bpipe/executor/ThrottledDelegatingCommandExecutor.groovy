@@ -184,10 +184,11 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
     @CompileStatic
     private void startStubbed(Map cfg, Command cmd) {
 
-        cmd.originalCommand = cmd.command
+        // As the user sees it, without the launch wrapping that will not be used
+        cmd.originalCommand = cmd.displayCommand
 
         String stageInfo = cmd.branch?.name ? "Stage $cmd.name in branch $cmd.branch.name" : "Stage $cmd.name"
-        String msg = "$stageInfo using stub outputs from ${cmd.stubPlan.stubDirs.join(', ')} instead of executing:\n\n        $cmd.command\n"
+        String msg = "$stageInfo using stub outputs from ${cmd.stubPlan.stubDirs.join(', ')} instead of executing:\n\n        $cmd.originalCommand\n"
         List<String> indexFiles = cmd.stubPlan.indexFiles
         if(indexFiles)
             msg += "\n        (also copying stub index files: ${indexFiles.join(', ')})\n"
@@ -200,6 +201,7 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             println msg
 
         cmd.command = cmd.stubPlan.toScript(cmd.originalCommand)
+        cmd.displayCommand = cmd.command
 
         // Copying stub files needs no secrets, so don't issue any
         cmd.secrets = null
@@ -215,7 +217,7 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
      */
     @CompileStatic
     private void triggerBreak(Command cmd, Map cfg) {
-        String msg = command.branch.name ? "Stage $command.name in branch $command.branch.name would execute:\n\n        $cmd.command" : "Stage $command.name would execute:\n\n        $cmd.command"
+        String msg = command.branch.name ? "Stage $command.name in branch $command.branch.name would execute:\n\n        $cmd.displayCommand" : "Stage $command.name would execute:\n\n        $cmd.displayCommand"
 
         // Append container / conda environment info if configured
         if(cfg.containsKey('container') && cfg.get('container')) {
@@ -286,7 +288,8 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         if(cmd.layers == null) // not persisted, so absent on a command that was reloaded
             cmd.layers = new CommandLayers()
 
-        List<CommandProcessor> processors = [
+        // Processors that complete the command text as the user sees it
+        List<CommandProcessor> textProcessors = [
             new EnvironmentVariableSetter(commandExecutor), 
             new SecretsResolver(commandExecutor),
             new CondaEnvContainerWrapper(),
@@ -294,6 +297,10 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             new MemoryLimitReplacer(), 
             new ThreadAllocationReplacer(),
             new StorageResolver(commandExecutor),
+        ]
+
+        // Processors that change where and how the command runs, mostly via layers
+        List<CommandProcessor> processors = [
             new StagingProcessor(),
         ]
         
@@ -313,6 +320,12 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
                 throw new IllegalArgumentException("Unknown container type $containerType configured")
         }
         
+        for(CommandProcessor processor in textProcessors) {
+            processor.transform(cmd, resources)
+        }
+
+        cmd.displayCommand = cmd.command
+
         for(CommandProcessor processor in processors) {
             processor.transform(cmd, resources)
         }

@@ -163,7 +163,7 @@ class OutputMetaData implements Serializable {
     @CompileStatic
     void setPropertiesFromCommand(PipelineFile o, Command command, PipelineStage stage, String branchPath) {
         
-        this.command = command.command
+        this.command = command.displayCommand
         this.commandId = command.id
 
         // Always set (including to null) so that a real execution clears any
@@ -183,7 +183,7 @@ class OutputMetaData implements Serializable {
         this.outputFile = o
         this.basePath = Runner.runDirectory
         this.canonicalPath = o.toPath().toAbsolutePath().normalize()
-        this.fingerprint = Utils.sha1(command.command+"_"+o)
+        this.fingerprint = Utils.sha1(command.displayCommand+"_"+o)
         
         
         List<Tool> resolvedTools = (List<Tool>)context.documentation["tools"].collect { Map.Entry<String,Tool> toolEntry -> toolEntry.value }
