@@ -30,17 +30,27 @@ class SingularityContainerTest {
         Config.config.script = 'test.groovy'
     }
 
+    /**
+     * @return  the words of the shell that launches the container
+     */
+    List<String> launchWords() {
+        return scw.launchCommand([]).tokenize(' ')
+    }
+
     @Test
     public void 'containerised shell contains essential components'() {
         
         command.rawProcessedConfig = config
         scw.transform(command, [])
         
-        assert command.shell[0] == 'singularity'
-        assert command.shell.findIndexOf { it == '-B' }  > 0
-        def execIndex = command.shell.findIndexOf { it == 'exec' }
-        assert command.shell[execIndex+1] == '--nv'
-        assert command.shell[-3].path == 'my_test_image'
+        assert command.shell == null
+        List<String> shell = launchWords()
+
+        assert shell[0] == 'singularity'
+        assert shell.findIndexOf { it == '-B' }  > 0
+        def execIndex = shell.findIndexOf { it == 'exec' }
+        assert shell[execIndex+1] == '--nv'
+        assert shell[-3] == 'my_test_image'
     }
 
     @Test
@@ -53,13 +63,16 @@ class SingularityContainerTest {
         command.rawProcessedConfig = config + [container:config.container+[storage:'teststorage']]
         scw.transform(command, [])
         
-        assert command.shell[0] == 'singularity'
-        assert command.shell.findIndexOf { it == '-B' }  > 0
-        def execIndex = command.shell.findIndexOf { it == 'exec' }
-        assert command.shell[execIndex+1] == '--nv'
-        assert command.shell[-3].path == 'my_test_image'
+        assert command.shell == null
+        List<String> shell = launchWords()
+
+        assert shell[0] == 'singularity'
+        assert shell.findIndexOf { it == '-B' }  > 0
+        def execIndex = shell.findIndexOf { it == 'exec' }
+        assert shell[execIndex+1] == '--nv'
+        assert shell[-3] == 'my_test_image'
         
-        def binds = command.shell.findIndexValues { it == '-B' }.collect { command.shell[it+1] }
+        def binds = shell.findIndexValues { it == '-B' }.collect { shell[it+1] }
         assert binds.size() == 2
         assert binds.findIndexOf { it == '/tmp/foo' } >= 0
         assert binds.contains('/tmp/foo')
@@ -76,7 +89,8 @@ class SingularityContainerTest {
         command.rawProcessedConfig = config + [container:config.container+[storage:'mappedstorage']]
         scw.transform(command, [])
         
-        def binds = command.shell.findIndexValues { it == '-B' }.collect { command.shell[it+1] }
+        List<String> shell = launchWords()
+        def binds = shell.findIndexValues { it == '-B' }.collect { shell[it+1] }
         assert binds.size() == 2
         assert binds.contains('/tmp/foo:/refs')
     }

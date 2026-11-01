@@ -333,7 +333,7 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         // Hooks contributed by processors are rendered around the final command text
         if(!cmd.layers.isEmpty()) {
             cmd.command = cmd.layers.render(cmd.command)
-            log.info "Rendered command $cmd.id with layer hooks:\n$cmd.command"
+            log.info "Rendered layers of command $cmd.id:\n$cmd.command"
         }
     }
     

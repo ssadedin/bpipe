@@ -25,39 +25,50 @@
 package bpipe.processors
 
 import bpipe.*
+import bpipe.layers.ContainerBoundary
 import bpipe.storage.BindStorageLayer
 import bpipe.storage.StorageLayer
 import groovy.util.logging.Log
 
 /**
- * A wrapper that adapts commands to run inside a singularity container
+ * Runs the INNER layer of commands in a singularity container.
+ * <p>
+ * The container is launched from the job shell (see {@link ContainerBoundary}). The run
+ * directory, configured bind storage and any mounts requested by other processors (for
+ * example a staging directory) are bound at the same path. <code>execOptions</code> are
+ * inserted into the shell verbatim. The container shell always runs with <code>-e</code>.
  * 
  * @author simon.sadedin
  */
 @Log
-class SingularityContainerWrapper implements CommandProcessor {
+class SingularityContainerWrapper extends ContainerBoundary implements CommandProcessor {
+
+    private String singularityCommand
+
+    private String execOptions
+
+    private List<String> baseMounts
+
+    private File imagePath
+
+    private String shell
 
     @Override
     public void transform(Command command, List<ResourceUnit> resources) {
         
         Map config = command.processedConfig.container
         
-        def extraVolumes = Config.listValue(config, 'storage').collect { name ->
-            
+        baseMounts = [Runner.runDirectory]
+        baseMounts.addAll(Config.listValue(config, 'storage').collect { name ->
             BindStorageLayer layer = (BindStorageLayer)StorageLayer.create(name)
 
             // Keep the plain form when the paths are the same, to preserve existing behaviour
             String target = layer.containerTarget
-            ["-B", target == layer.base ? layer.base : "$layer.base:$target".toString()]
-        }
-        .unique()
-        .sum()
-        ?: []
+            target == layer.base ? layer.base : "$layer.base:$target".toString()
+        })
+        baseMounts = baseMounts.unique()
         
-        if(extraVolumes)
-            log.info "Additonal volume mounts configured for command $command.id: $extraVolumes"
-        
-        File imagePath = new File(config.image.toString())
+        imagePath = new File(config.image.toString())
         if(!imagePath.exists()) {
             def scriptDirImagePath = new File(Config.scriptDirectory, 'containers/' + config.image)
             if(scriptDirImagePath.exists()) {
@@ -67,21 +78,32 @@ class SingularityContainerWrapper implements CommandProcessor {
 
         log.info "Resolved singularity image $config.image for command $command.id at $imagePath"
 
-        String singularityCommand = config.getOrDefault("singularityExecutable", "singularity")
-        log.info "Resolved singularity image $config.image for command $command.id at $imagePath"
+        singularityCommand = config.getOrDefault("singularityExecutable", "singularity")
 
-        String shell = config.getOrDefault('shell', '/bin/bash')
+        shell = config.getOrDefault('shell', '/bin/bash')
 
-        String execOptions = config.execOptions ?: ''
-        
-        command.shell = 
-            [
-                singularityCommand,
-                "exec", execOptions,
-                "-B", Runner.runDirectory,
-                "--pwd", bpipe.Runner.runDirectory,
-            ] + extraVolumes + [imagePath, shell, '-e']
-            
-        log.info "Singularity command prefix: " + command.shell.join(' ')
+        execOptions = config.execOptions ?: ''
+
+        command.layers.boundary = this
+    }
+
+    @Override
+    String getName() {
+        return 'singularity'
+    }
+
+    @Override
+    String launchCommand(Collection<String> mounts) {
+        List<String> words = [quote(singularityCommand), 'exec']
+        if(execOptions)
+            words << execOptions
+
+        for(String path in (baseMounts + mounts.toList()).unique()) {
+            words.addAll(['-B', quote(path)])
+        }
+
+        words.addAll(['--pwd', quote(Runner.runDirectory), quote(imagePath.path), quote(shell), '-e'])
+
+        return words.join(' ')
     }
 }

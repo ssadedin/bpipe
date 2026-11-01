@@ -3,7 +3,6 @@ package bpipe.processors
 import bpipe.Command
 import bpipe.CommandProcessor
 import bpipe.Config
-import bpipe.PipelineError
 import bpipe.PipelineFile
 import bpipe.ResourceUnit
 import bpipe.staging.StagingArea
@@ -37,10 +36,6 @@ class StagingProcessor implements CommandProcessor {
         Object stagingName = cfg.getOrDefault('staging', null)
         if(!stagingName)
             return
-
-        if(((Map)cfg.getOrDefault('container', null))?.getOrDefault('type', null))
-            throw new PipelineError(
-                "Command $command.name is configured to use both staging area '$stagingName' and a container, which is not yet supported")
 
         this.area = StagingAreas.create(String.valueOf(stagingName))
 

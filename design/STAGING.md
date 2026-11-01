@@ -57,7 +57,7 @@ ThrottledDelegatingCommandExecutor.doStart
       ... existing processors (env, conda, uv, memory, threads, StorageResolver)
       StagingProcessor              ← plans staging, rewrites paths, adds JOB-layer hooks
   render layer hooks                ← CommandLayers.render around the final command text
-  [test mode break]                 ← bpipe test shows the staged command, nothing is moved
+  [test mode break]                 ← bpipe test shows the unstaged command, nothing is moved
   area.beforeStart(plan)            ← host-side hook (no-op for 'directory'; S3 upload later)
   commandExecutor.start
 ThrottledDelegatingCommandExecutor.waitFor
@@ -98,7 +98,7 @@ A directory area adds one hook to the `JOB` layer. Its *pre* part creates the st
 - Outputs are moved back with `mv` (copy and delete across filesystems) only when the command succeeded. They are always deleted otherwise.
 
 **5. `StagingProcessor` placement.**
-It runs after `StorageResolver`, so `{bpipe:...}` storage tokens are already resolved. It rewrites the command text and registers its hooks; `ThrottledDelegatingCommandExecutor.runProcessors()` renders all hooks around the final text once every processor has run. If a container is configured as well, the result is a `PipelineError` until containers become layer boundaries (step 7).
+It runs after `StorageResolver`, so `{bpipe:...}` storage tokens are already resolved. It rewrites the command text, registers its hooks and requests that the stage directory is mounted into any container; `ThrottledDelegatingCommandExecutor.runProcessors()` renders all hooks around the final text once every processor has run.
 
 **6. Area types are pluggable.**
 `StagingArea` (abstract) holds the configured `name`, plus:
@@ -134,7 +134,34 @@ INNER  where the command runs            ← CommandLayer.INNER hooks
 - The subshell keeps the trap contained. Executors that write the exit status in the same shell after the command (for example the AWS `cmd.sh` heredoc) record it after the post hooks have finished.
 - Tested under `bash` and `dash`, with and without `-e`: ordering, exit-status propagation through both layers, a post hook failing the command, a failing pre hook skipping the command while post hooks still run, and heredocs in hooks and command.
 
-Today `JOB` and `INNER` run in the same shell, because the container wrappers replace `command.shell` and so run *everything* inside the container. In step 7 the wrappers become boundaries: the `JOB` layer runs in the default shell and launches the container with the `INNER` layer fed in via a quoted heredoc. Mounts that hooks need (for example the staging area root) are added to the container automatically.
+### Containers as boundaries (step 7)
+
+Without a container, `JOB` and `INNER` run in the same shell. With one, the container wrapper (`DockerContainerWrapper`, `SingularityContainerWrapper`) is a `bpipe.layers.ContainerBoundary` set on the command's layers instead of replacing `command.shell`. Executors run the command with their usual shell, and the rendered `JOB` layer launches the container with the rendered `INNER` layer fed to the container shell through a quoted heredoc (`<<'BPIPE_CONTAINER_EOF'`). This applies to **all** containerised commands, with or without staging, so there is one launch path.
+
+```
+( __bpipe_job_post() {...}; trap ...      ← JOB hooks (only if any), on the job host
+  <job pre hooks: stage in>
+  case $- in *e*) __bpipe_errexit=-e ;; *) __bpipe_errexit= ;; esac
+  docker run -i --init ... -v <run dir> -v <stage dir> image /bin/sh $__bpipe_errexit <<'BPIPE_CONTAINER_EOF'
+  <INNER layer: inner hooks + command text>
+  BPIPE_CONTAINER_EOF
+)
+```
+
+Decisions:
+
+- **Mounts.** The boundary mounts the run directory and configured bind storage, as before, plus any path a processor requests with `CommandLayers.addMount()`. The directory staging area requests the command's stage directory (not the area root). The stage-in hook creates it before the container is launched, so docker never creates it as root.
+- **errexit.** The docker container shell gets `-e` when the job shell has errexit, which keeps each executor's existing behaviour: local (`bash -e`) unchanged, SSH and AWS (`bash`, no `-e`) unchanged. Cluster executors run the job script with `bash -e`, so docker commands there now get `-e` too (previously none). That matches the documented behaviour and non-container commands. Singularity keeps its unconditional `-e`.
+- **`--init` by default for docker.** Without it the container shell is PID 1, which ignores SIGTERM: a signal to the `docker run` client (from `killtree`, `qdel`, `scancel` and so on) was proxied to the container and ignored, so the command kept running. Verified directly: without `--init` a TERM'd container ran to completion; with it the container exited with 143. `init = false` in the container config disables it, and it is not added twice if the user's `options` contain it.
+- **Quoting.** Generated values (paths, image, uid) are quoted when they contain shell-special characters. User-configured `options`, `command` and `execOptions` are inserted verbatim, so a value such as `'--network host'` still works as two words, as it did with the cluster executors (which joined `command.shell` with spaces).
+- **The AWS `/tmp/bpipe-aws` mount is removed.** It existed only because the SSH and AWS executors write `echo $? > <exit file>` inside the heredoc fed to `command.shell`, which used to put that statement inside the container. With the boundary, it runs in the job shell on the instance. (Not yet verified on AWS; step 10.)
+- **What users see.** `ThrottledDelegatingCommandExecutor.runProcessors()` runs the text processors (environment, conda, uv, memory, threads, storage) first and saves the result as `Command.displayCommand`, then runs the layer processors (staging, containers) and renders. Error messages, `bpipe test`, `commandlog.txt`, `bpipe errors`, the report and output meta data use `displayCommand`, so they show the command as before: no container launcher and canonical (unstaged) paths. Executors run `command`.
+- **Side effects of running the launcher in the job shell** (all improvements or neutral): the local command template, `use` / `module load` and `post_cmd` now run on the host rather than in the container; the local executor's PID file holds the host PID (it used to hold the container-side PID, so `stop()` could not work); `stop()` runs `killtree` on the host rather than through a new `docker run`.
+- **stdin.** The command reads the rest of its script on stdin, as it already did for the local, SSH and AWS executors; cluster executors previously passed a script path instead. A command that reads stdin without redirecting it could consume its own script. Not new for most executors, accepted.
+
+Tests: `test-src/bpipe/processors/ContainerWrapperTest.groovy` runs the rendered output with a fake `docker` on the `PATH` (errexit inheritance, unexpanded command text, exit status, JOB hooks outside / INNER hooks inside, an SSH/AWS-style enclosing heredoc recording the exit status). Functional tests with real docker (skipped when docker is unavailable): `docker_basic`, `docker_fail`, `docker_staging` (area outside the run directory, so only the stage mount makes it visible; verified to fail without the mount), `docker_custom_executor` (cluster-style script executor).
+
+Stopping was **not** functionally tested: in the development sandbox `ps` cannot see the pipeline's processes, so neither `bpipe stop` nor `killtree` work there for any command, containerised or not.
 
 ## Implementation Checklist
 
@@ -146,7 +173,7 @@ Today `JOB` and `INNER` run in the same shell, because the container wrappers re
   - `tests/staging_scratch`: a staged stage and an unstaged stage in one pipeline; the output is correct; stdout shows the command saw scratch paths; a companion index was present on scratch; the stage dir was removed; a re-run skips both stages.
   - `tests/staging_scratch_fail`: the command fails; the stage dir is removed; no canonical output.
 - [x] **6. Command layer model.** `ShellHook`, `CommandLayer`, `CommandLayers` (rendering), rendered in `runProcessors()`; directory staging moved from a hand-built wrapper onto a `JOB` hook. Unit tests in `test-src/bpipe/layers/CommandLayersTest.groovy`.
-- [ ] **7. Containers as layer boundaries.** Docker / Singularity contribute a launcher and mounts instead of replacing `command.shell`; the staging area root is mounted automatically; the AWS `/tmp/bpipe-aws` mount moves out of `DockerContainerWrapper` into a mount contribution. Lift the staging + container restriction. Add Docker functional tests first (there are none automated today). Review stopping containerised local jobs (container naming plus `docker rm -f`).
+- [x] **7. Containers as layer boundaries** (see *Containers as boundaries*). Docker functional tests added first and run against the old code as a baseline (`docker_basic`, `docker_fail` passed; stopping was found not to work). Docker / Singularity are `ContainerBoundary`s for all containerised commands; stage directory mounted automatically; staging + container restriction lifted; `--init`; `displayCommand` for user-facing text; AWS mount removed. Singularity is covered by unit tests only (not installed in the sandbox).
 - [ ] **8. Host hooks** (`beforeStart` / `afterComplete`) in `ThrottledDelegatingCommandExecutor`.
 - [ ] **9. S3 area:** the `ObjectStore` abstraction, `S3StagingArea` (upload in `beforeStart`, `aws s3 cp` of outputs as a `JOB` post hook, download in `afterComplete`), and cleanup on pipeline success. Carries over the decisions from `design/S3_TRANSFER_MODE.md` (dedup, `instanceProfile`, `AWS_REGION`, cleanup policy), plus credentials inside containers (the IMDSv2 hop limit for Docker on EC2).
 - [ ] **10. Validate S3 staging with the AWS EC2 executor and `transfer=false`** (needs real AWS). Record any executor-specific changes that turned out to be needed.
@@ -162,7 +189,8 @@ Today `JOB` and `INNER` run in the same shell, because the container wrappers re
 
 ## Open Points
 
-- Container support: decided. Staging runs in the `JOB` layer, outside the container, and the area root is mounted into it (step 7).
+- Container support: done (step 7). Staging runs in the `JOB` layer, outside the container, and the stage directory is mounted into it.
+- Functional test of stopping a containerised command, on a system where `ps` works.
 - User-configurable hooks (for example `pre_command` / `post_command` for the `JOB` or `INNER` layer, generalising the template-only `post_cmd`): not yet in scope.
-- Whether `bpipe test` should show the staged command or the original one. v1 shows the staged one, because it is what will actually run.
+- `bpipe test` shows the command before staging (canonical paths), via `displayCommand`. The staged command is in the Bpipe log.
 - Reconnecting to a running command after Bpipe restarts: harmless for directory areas (all in-job); for S3, `afterComplete` must also run on that path (step 9).

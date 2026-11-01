@@ -25,22 +25,45 @@
 package bpipe.processors
 
 import bpipe.*
-import bpipe.executor.AWSEC2CommandExecutor
 import bpipe.executor.CommandExecutor
+import bpipe.layers.ContainerBoundary
 import bpipe.storage.BindStorageLayer
 import bpipe.storage.StorageLayer
 import groovy.util.logging.Log
 
 /**
- * A wrapper that adapts commands to run inside a docker container
+ * Runs the INNER layer of commands in a docker container.
+ * <p>
+ * The container is launched from the job shell (see {@link ContainerBoundary}). The run
+ * directory, configured bind storage and any mounts requested by other processors (for
+ * example a staging directory) are mounted at the same path.
+ * <p>
+ * Options and the container command configured by the user are inserted into the shell
+ * verbatim (so they may contain several words); generated values are quoted. The container
+ * shell gets <code>-e</code> when the job shell runs with errexit.
+ * <p>
+ * By default the container is started with <code>--init</code>: without it the container
+ * shell runs as PID 1, which ignores SIGTERM, so stopping the job would leave the command
+ * running. Set <code>init = false</code> in the container config to disable this.
  * 
  * @author simon.sadedin
  */
 @Log
-class DockerContainerWrapper implements CommandProcessor {
-    
+class DockerContainerWrapper extends ContainerBoundary implements CommandProcessor {
     
     CommandExecutor commandExecutor
+
+    /**
+     * Words of the launch command before the mounts, as shell text
+     */
+    private List<String> optionWords
+
+    /**
+     * Words of the launch command after the mounts, as shell text
+     */
+    private List<String> imageWords
+
+    private List<String> baseMounts
     
     DockerContainerWrapper(CommandExecutor commandExecutor) {
         this.commandExecutor = commandExecutor
@@ -48,46 +71,33 @@ class DockerContainerWrapper implements CommandProcessor {
 
     @Override
     public void transform(Command command, List<ResourceUnit> resources) {
-		
+        
         Map config = command.processedConfig.container
         
         String shell = config.getOrDefault('shell', '/bin/bash')
-
-        List extraVolumes = Config.listValue(config, 'storage').collect { name ->
-            
+        
+        baseMounts = ["$Runner.runDirectory:$Runner.runDirectory".toString()]
+        baseMounts.addAll(Config.listValue(config, 'storage').collect { name ->
             BindStorageLayer layer = (BindStorageLayer)StorageLayer.create(name)
+            "$layer.base:$layer.containerTarget".toString()
+        })
+        baseMounts = baseMounts.unique()
 
-            ["-v", "$layer.base:$layer.containerTarget"]
-        }
-        .unique()
-        .sum()
-        ?: []
-        
-        // Todo: move to some kind of 'configureContainerVolumes' on command executor?
-        if(commandExecutor instanceof AWSEC2CommandExecutor) {
-            extraVolumes.addAll(["-v", "/tmp/bpipe-aws:/tmp/bpipe-aws"])
-        }
-        
-		log.info("Volume arguments for docker command: ${extraVolumes}")
-		
-		List<String> dockerCommand = [config.getOrDefault('command', [shell])].flatten()
+        List<String> dockerCommand = [config.getOrDefault('command', [shell])].flatten()*.toString()
 
-		List<String> dockerRunOptions = Config.listValue(config, 'options') ?: ['--rm']
+        List<String> dockerRunOptions = Config.listValue(config, 'options') ?: ['--rm']
 
-		String entryPoint = config.getOrDefault('entryPoint', null)
-		List<String> entryPointArg
-		if(entryPoint == "default") {
-			entryPointArg = []
-		}
-		else {
-			 entryPointArg = entryPoint ? ["--entrypoint", entryPoint] : ["--entrypoint", "/usr/bin/env"]
-		}
+        String entryPoint = config.getOrDefault('entryPoint', null)
         
-        List<String> additionalArgs = []
+        optionWords = ['docker', 'run', '-i']
+
+        if(config.getOrDefault('init', true) != false && !dockerRunOptions.contains('--init'))
+            optionWords << '--init'
+        
         if(config.containsKey('platform')) {
-            additionalArgs.addAll(["--platform", config.platform])
+            optionWords.addAll(['--platform', quote(config.platform)])
         }
-        
+
         if(config.containsKey('inherit_user') && config.inherit_user == true) {
             Map userInfo = Utils.getUserInfo()
             log.info("Using uid: $userInfo for docker command")
@@ -95,24 +105,35 @@ class DockerContainerWrapper implements CommandProcessor {
             if(userInfo.gid) {
                 userAttribute += ":$userInfo.gid"
             }
-            additionalArgs.addAll(["--user", userAttribute])
+            optionWords.addAll(['--user', quote(userAttribute)])
         }
 
-        command.shell = 
-            [
-                "docker",
-                "run",
-                "-i",
-                *additionalArgs,
-                *dockerRunOptions,
-                *entryPointArg,
-                "-w", Runner.runDirectory, 
-                "-v", "$Runner.runDirectory:$Runner.runDirectory",
-                *extraVolumes,
-                config.image,
-                *dockerCommand
-            ]  
-            
-       log.info "Configured docker shell command as: " + (command.shell.join(' '))
+        optionWords.addAll(dockerRunOptions*.toString())
+
+        if(entryPoint != "default") {
+            optionWords.addAll(['--entrypoint', quote(entryPoint ?: '/usr/bin/env')])
+        }
+
+        optionWords.addAll(['-w', quote(Runner.runDirectory)])
+
+        imageWords = [quote(config.image)] + dockerCommand + ['$' + ERREXIT_VAR]
+
+        command.layers.boundary = this
+        
+        log.info "Command $command.id will run in docker image $config.image"
+    }
+
+    @Override
+    String getName() {
+        return 'docker'
+    }
+
+    @Override
+    String launchCommand(Collection<String> mounts) {
+        List<String> volumes = (baseMounts + mounts.collect { "$it:$it".toString() }).unique().collect { String volume ->
+            ['-v', quote(volume)]
+        }.flatten()*.toString()
+
+        return ERREXIT_DETECT + (optionWords + volumes + imageWords).join(' ')
     }
 }

@@ -65,6 +65,9 @@ class DirectoryStagingArea extends StagingArea {
         if(plan.isEmpty())
             return
         layers.add(CommandLayer.JOB, new ShellHook(name: "staging:$name", pre: stageIn(plan), post: stageOut(plan)))
+
+        // Created by the stage-in hook, so it exists before any container is launched
+        layers.addMount(plan.stageDir)
     }
     
     private String stageIn(StagingPlan plan) {

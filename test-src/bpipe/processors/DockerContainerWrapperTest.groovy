@@ -7,7 +7,7 @@ import org.junit.Test
 
 class DockerContainerWrapperTest {
 
-    DockerContainerWrapper underTest = new DockerContainerWrapper()
+    DockerContainerWrapper underTest = new DockerContainerWrapper(null)
 
     Command cmd
 
@@ -21,7 +21,8 @@ class DockerContainerWrapperTest {
         String defaultWorkDir = new File(".").absoluteFile.parentFile.absolutePath
         String expWorkDir = "-w $defaultWorkDir"
         String expDefaultVolume = "-v $defaultWorkDir:$defaultWorkDir"
-        String actualCommand = cmd.shell.join(' ')
+        assert cmd.shell == null
+        String actualCommand = cmd.layers.boundary.launchCommand([])
 
         assert actualCommand.contains('docker run')
         assert actualCommand.contains('--rm')
@@ -43,7 +44,7 @@ class DockerContainerWrapperTest {
         cmd.setRawProcessedConfig([container: [type: 'docker', image: 'testImage', storage: 'dockerdefault']])
         underTest.transform(cmd, [])
 
-        assert cmd.shell.join(' ').contains('-v /tmp/foo:/tmp/foo')
+        assert cmd.layers.boundary.launchCommand([]).contains('-v /tmp/foo:/tmp/foo')
     }
 
     @Test
@@ -56,7 +57,7 @@ class DockerContainerWrapperTest {
         cmd.setRawProcessedConfig([container: [type: 'docker', image: 'testImage', storage: 'dockermapped']])
         underTest.transform(cmd, [])
 
-        assert cmd.shell.join(' ').contains('-v /tmp/foo:/refs')
+        assert cmd.layers.boundary.launchCommand([]).contains('-v /tmp/foo:/refs')
     }
 
     @Test(expected = PipelineError)
