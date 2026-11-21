@@ -12,8 +12,9 @@ import groovy.transform.CompileStatic
  * and selected per command with the <code>staging</code> attribute.
  * <p>
  * Implementations define how canonical paths map into the area and the shell that moves
- * files in and out around the command. Host-side hooks run in the Bpipe process and are
- * for areas where some of the transfer must happen outside the job (eg: object stores).
+ * files in and out around the command. Areas where some of the transfer must happen in
+ * the Bpipe process rather than the job (eg: object stores) also add a
+ * {@link bpipe.layers.HostHook}.
  *
  * @see StagingAreas
  * @see bpipe.processors.StagingProcessor
@@ -52,22 +53,11 @@ abstract class StagingArea implements Serializable {
     abstract String stagedOutputPath(String stageDir, Path canonical)
 
     /**
-     * Add the shell hooks that move the planned files into the area before the command
-     * and out of it afterwards.
+     * Add the hooks that move the planned files into the area before the command
+     * and out of it afterwards: shell hooks for the job, and host hooks for work in the
+     * Bpipe process, if the area needs any.
      */
     abstract void addHooks(StagingPlan plan, CommandLayers layers)
-
-    /**
-     * Called in the Bpipe process before the command is started
-     */
-    void beforeStart(StagingPlan plan) {
-    }
-
-    /**
-     * Called in the Bpipe process after the command has finished
-     */
-    void afterComplete(StagingPlan plan, int exitCode) {
-    }
 
     /**
      * Quote a value for safe use as a single word in a bash command

@@ -55,14 +55,16 @@ commands {
 ThrottledDelegatingCommandExecutor.doStart
   prepareCommand → runProcessors
       ... existing processors (env, conda, uv, memory, threads, StorageResolver)
-      StagingProcessor              ← plans staging, rewrites paths, adds JOB-layer hooks
+      StagingProcessor              ← plans staging, rewrites paths, area.addHooks adds JOB-layer
+                                      shell hooks (and host hooks, if the area needs any)
   render layer hooks                ← CommandLayers.render around the final command text
   [test mode break]                 ← bpipe test shows the unstaged command, nothing is moved
-  area.beforeStart(plan)            ← host-side hook (no-op for 'directory'; S3 upload later)
+  hostHooks.beforeStart             ← none for 'directory'; S3 upload later
   commandExecutor.start
 ThrottledDelegatingCommandExecutor.waitFor
   waitWithReschedule
-  area.afterComplete(plan, exit)    ← host-side hook (no-op for 'directory'; S3 download later)
+  release resources
+  hostHooks.afterComplete           ← none for 'directory'; S3 download later
 ```
 
 There are two kinds of hook:
@@ -70,7 +72,7 @@ There are two kinds of hook:
 - **In-job shell** (prologue and epilogue around the command). These do all the work for a directory area, because node-local scratch only exists on the compute node, for the length of the job.
 - **Host side**, run in the Bpipe JVM. These are unused for directory areas. S3 needs them: upload before the instance exists, download after it has been released.
 
-The host-side hooks are added with the S3 area (step 6), not in the prototype.
+Host hooks are a general mechanism (step 8, see *Host hooks*); the S3 area (step 9) is the first to use them.
 
 ### Key Decisions
 
@@ -105,8 +107,7 @@ It runs after `StorageResolver`, so `{bpipe:...}` storage tokens are already res
 
 - `plan(Command, rewrittenInputs)` → `StagingPlan`: canonical-to-staged path maps for inputs (including companions) and outputs, and the stage directory.
 - `String stagedPath(Path canonical, Command cmd)`: how a canonical path is presented to the command (`/scratch/.../abs/path` for a directory; `s3://bucket/prefix/abs/path` for S3 inputs).
-- `void addHooks(StagingPlan plan, CommandLayers layers)`: registers the shell hooks that stage files in and out.
-- `beforeStart(plan)`, `afterComplete(plan, exitCode)`: host-side hooks that do nothing by default.
+- `void addHooks(StagingPlan plan, CommandLayers layers)`: registers the shell hooks that stage files in and out, and a `HostHook` if the area needs work in the Bpipe process (not the directory area).
 
 `StagingAreas.create(name)` builds an area from `stagingAreas.<name>.type` (`directory` → `DirectoryStagingArea`, later `s3` → `S3StagingArea`). S3 inputs map to URLs, while S3 outputs map to a local directory on the instance and are uploaded by the epilogue. So the S3 area reuses the directory area's output handling.
 
@@ -121,7 +122,7 @@ It runs after `StorageResolver`, so `{bpipe:...}` storage tokens are already res
 Staging needs shell to run in different places: copying on the compute host, outside any container; and (for S3) work in the Bpipe process itself. Rather than special-casing this, commands get an explicit layer model that any processor can contribute hooks to:
 
 ```
-HOST   Bpipe JVM                         ← host hooks (step 8): beforeStart / afterComplete
+HOST   Bpipe JVM                         ← HostHook: beforeStart / afterComplete (step 8)
   └─ executor boundary (SSH, sbatch, local fork)
 JOB    job shell on the compute host     ← CommandLayer.JOB hooks
   └─ context boundary (container; step 7)
@@ -163,6 +164,21 @@ Tests: `test-src/bpipe/processors/ContainerWrapperTest.groovy` runs the rendered
 
 Stopping was **not** functionally tested: in the development sandbox `ps` cannot see the pipeline's processes, so neither `bpipe stop` nor `killtree` work there for any command, containerised or not.
 
+### Host hooks (step 8)
+
+`bpipe.layers.HostHook` is work in the Bpipe process around a command: `beforeStart(Command)` and `int afterComplete(Command, int exitCode)`. Processors add them with `CommandLayers.addHostHook()`, next to their shell hooks, and `ThrottledDelegatingCommandExecutor` runs them. They are generic: nothing in the executor knows about staging. The contract is in the `HostHook` javadoc; it mirrors the shell hooks:
+
+- `beforeStart` runs in registration order, after the command is prepared and after the `bpipe test` break (so test mode moves nothing), and outside the job launch lock, because uploads can be slow. A hook that throws stops the command from starting; the stage fails with `Command <id> could not be started because <hook> failed: <message>`, and the command's resources are released.
+- `afterComplete` runs in reverse order once the executor reports an exit status, **after** the command's resources are released, so host-side work (downloads) does not hold compute resources. It gets the exit status and returns the one to report, so it can fail the command like a shell post hook setting `$__bpipe_rc`. A hook that throws fails the command (if it had not failed already), its error is written to the command's output, and the other hooks still run.
+- `afterComplete` runs for every hook whose `beforeStart` was called, including one that threw and every hook started before the executor failed to start the command, so partial work can be cleaned up. It runs at most once.
+- It does **not** run if waiting for the command throws (for example Bpipe is shut down while the command runs), because the command may still be running and its outputs are not ready.
+- **Resume.** The hooks and how many were started (`HostHooks`) are a persisted field of the `ThrottledDelegatingCommandExecutor`, which is saved with the command. A Bpipe process that resumes a running command and waits for it completes the hooks started by the earlier process. Hooks must therefore be serializable and keep their state in fields.
+- Commands without host hooks keep `hostHooks` null: nothing extra is saved or run.
+
+`StagingArea.beforeStart` / `afterComplete` (unused placeholders from the prototype) are removed: an area that needs host-side work adds a `HostHook` in `addHooks`.
+
+Tests: `test-src/bpipe/layers/HostHooksTest.groovy` (ordering, exit status, failures, run-once, serialization) and `test-src/bpipe/executor/ThrottledDelegatingHostHookTest.groovy` (around a fake executor: start and wait order, deferred commands, changed exit status, failing hook, failing executor start, test mode, no hooks, and a command reloaded from its saved state completing its hooks). There is no functional test yet because no area uses host hooks; the S3 area will (step 9).
+
 ## Implementation Checklist
 
 - [x] **1. Config + `StagingArea`/`StagingAreas`/`DirectoryStagingArea` + path mapping.** Unit tests: staged path layout, relative/absolute/`..` normalisation, unknown area or type errors.
@@ -174,7 +190,7 @@ Stopping was **not** functionally tested: in the development sandbox `ps` cannot
   - `tests/staging_scratch_fail`: the command fails; the stage dir is removed; no canonical output.
 - [x] **6. Command layer model.** `ShellHook`, `CommandLayer`, `CommandLayers` (rendering), rendered in `runProcessors()`; directory staging moved from a hand-built wrapper onto a `JOB` hook. Unit tests in `test-src/bpipe/layers/CommandLayersTest.groovy`.
 - [x] **7. Containers as layer boundaries** (see *Containers as boundaries*). Docker functional tests added first and run against the old code as a baseline (`docker_basic`, `docker_fail` passed; stopping was found not to work). Docker / Singularity are `ContainerBoundary`s for all containerised commands; stage directory mounted automatically; staging + container restriction lifted; `--init`; `displayCommand` for user-facing text; AWS mount removed. Singularity is covered by unit tests only (not installed in the sandbox).
-- [ ] **8. Host hooks** (`beforeStart` / `afterComplete`) in `ThrottledDelegatingCommandExecutor`.
+- [x] **8. Host hooks** (`beforeStart` / `afterComplete`) in `ThrottledDelegatingCommandExecutor` (see *Host hooks*).
 - [ ] **9. S3 area:** the `ObjectStore` abstraction, `S3StagingArea` (upload in `beforeStart`, `aws s3 cp` of outputs as a `JOB` post hook, download in `afterComplete`), and cleanup on pipeline success. Carries over the decisions from `design/S3_TRANSFER_MODE.md` (dedup, `instanceProfile`, `AWS_REGION`, cleanup policy), plus credentials inside containers (the IMDSv2 hop limit for Docker on EC2).
 - [ ] **10. Validate S3 staging with the AWS EC2 executor and `transfer=false`** (needs real AWS). Record any executor-specific changes that turned out to be needed.
 - [ ] **11. Docs:** `docs/Guides/` page for staging.
@@ -193,4 +209,4 @@ Stopping was **not** functionally tested: in the development sandbox `ps` cannot
 - Functional test of stopping a containerised command, on a system where `ps` works.
 - User-configurable hooks (for example `pre_command` / `post_command` for the `JOB` or `INNER` layer, generalising the template-only `post_cmd`): not yet in scope.
 - `bpipe test` shows the command before staging (canonical paths), via `displayCommand`. The staged command is in the Bpipe log.
-- Reconnecting to a running command after Bpipe restarts: harmless for directory areas (all in-job); for S3, `afterComplete` must also run on that path (step 9).
+- Reconnecting to a running command after Bpipe restarts: harmless for directory areas (all in-job). Host hooks complete when the resumed command is waited for (step 8). But a command that **finished while Bpipe was not running** is not waited for on resume (`waitForResumableOutputs` treats it as complete), so its `afterComplete` never runs. For S3 that means outputs are never downloaded; to be handled in step 9.

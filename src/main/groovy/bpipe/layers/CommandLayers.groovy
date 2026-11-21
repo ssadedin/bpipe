@@ -27,6 +27,9 @@ import groovy.transform.CompileStatic
  * <p>
  * If a {@link ContainerBoundary} is set, the rendered <code>INNER</code> layer is launched in
  * the container from the <code>JOB</code> layer. Without one, both layers run in the job shell.
+ * <p>
+ * {@link HostHook}s, which run in the Bpipe process rather than the job, are collected here
+ * too, and run by {@link bpipe.executor.ThrottledDelegatingCommandExecutor}.
  */
 @CompileStatic
 class CommandLayers {
@@ -36,6 +39,11 @@ class CommandLayers {
     private ContainerBoundary boundary
 
     private final Set<String> mounts = new LinkedHashSet<String>()
+
+    /**
+     * Created on first use: most commands have none
+     */
+    private HostHooks hostHooks
 
     ContainerBoundary getBoundary() {
         return boundary
@@ -77,7 +85,25 @@ class CommandLayers {
     }
 
     /**
-     * @return  true if rendering would leave the command unchanged
+     * Add a hook that runs in the Bpipe process before the command starts and after it
+     * completes. Host hooks do not affect the rendered command.
+     */
+    void addHostHook(HostHook hook) {
+        if(hostHooks == null)
+            hostHooks = new HostHooks()
+        hostHooks.add(hook)
+    }
+
+    /**
+     * @return  the host hooks added to the command, or null if there are none
+     */
+    HostHooks getHostHooks() {
+        return hostHooks
+    }
+
+    /**
+     * @return  true if rendering would leave the command unchanged (host hooks are not
+     *          rendered, so they do not count)
      */
     boolean isEmpty() {
         return boundary == null && hooks.values().every { it.isEmpty() }

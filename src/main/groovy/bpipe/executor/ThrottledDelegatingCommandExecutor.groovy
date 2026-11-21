@@ -20,6 +20,7 @@ import bpipe.ResourceUnit;
 import bpipe.Runner
 import bpipe.Utils
 import bpipe.layers.CommandLayers
+import bpipe.layers.HostHooks
 import bpipe.processors.CondaEnvContainerWrapper
 import bpipe.processors.DockerContainerWrapper
 import bpipe.processors.EnvironmentVariableSetter
@@ -90,6 +91,13 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
     // and used when "waitFor" is called
     Map cfg
     Command command
+
+    /**
+     * Hooks contributed by processors that run in this process around the command, or
+     * null if there are none. Saved with the command so that a resumed command completes
+     * the hooks started by an earlier Bpipe process.
+     */
+    HostHooks hostHooks
     
     ThrottledDelegatingCommandExecutor(CommandExecutor delegateTo, Map resources) {
         
@@ -138,11 +146,15 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             triggerBreak(cmd, cfg)
         }
 
+        // Before the host hooks: nothing should be transferred for a command that won't run
         if(cmd.stubPlan != null) {
             startStubbed(cfg, cmd)
             this.command.save()
             return
         }
+
+        // Outside the launch lock: hooks may take a long time (eg: uploads)
+        startHostHooks(cmd)
         
         Semaphore lock = commandExecutor.getLaunchLock() ?: jobLaunchLock        
         lock.acquire()
@@ -159,6 +171,12 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
                 outputLog.flush()
 
             commandExecutor.start(cfg, this.command, outputLog, errorLog)
+        }
+        catch(Throwable t) {
+            // The command will never complete, so complete the hooks now
+            if(hostHooks != null)
+                hostHooks.afterComplete(cmd, 1, errorLog)
+            throw t
         }
         finally {
             lock.release()
@@ -210,6 +228,25 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         this.commandExecutor = new LocalCommandExecutor()
 
         commandExecutor.start(cfg, cmd, outputLog, errorLog)
+    }
+
+    /**
+     * Run the beforeStart part of the host hooks. If one fails, the started hooks are
+     * completed and the command's resources are released, as it will not run.
+     */
+    @CompileStatic
+    private void startHostHooks(Command cmd) {
+        if(hostHooks == null)
+            return
+
+        try {
+            hostHooks.beforeStart(cmd)
+        }
+        catch(PipelineError e) {
+            hostHooks.afterComplete(cmd, 1, errorLog)
+            releaseAll()
+            throw e
+        }
     }
 
     /**
@@ -335,12 +372,16 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             cmd.command = cmd.layers.render(cmd.command)
             log.info "Rendered layers of command $cmd.id:\n$cmd.command"
         }
+
+        hostHooks = cmd.layers.hostHooks
     }
     
   
     /**
-     * Wait for the delegate pipeline to stop and then release concurrency permits
-     * that were allocated to it
+     * Wait for the delegate pipeline to stop, release concurrency permits
+     * that were allocated to it, then complete the host hooks.
+     * 
+     * @return  the exit code of the command, as possibly changed by the host hooks
      */
     @Override
     int waitFor() {
@@ -348,8 +389,9 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             doStart(cfg,this.command)
         }
         
+        int exitCode
         try {
-            return waitWithReschedule()
+            exitCode = waitWithReschedule()
         }
         finally {
             // The job deletes its secrets file when it starts, but may never have started
@@ -359,6 +401,12 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             releaseAll()
             log.info "Released ${resources.size()} resources"
         }
+
+        // Not reached if waiting failed: the command may still be running
+        if(hostHooks != null && hostHooks.started > 0)
+            exitCode = hostHooks.afterComplete(command, exitCode, errorLog)
+
+        return exitCode
     }
     
     int waitWithReschedule() {

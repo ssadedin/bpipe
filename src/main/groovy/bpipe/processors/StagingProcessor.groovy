@@ -14,11 +14,10 @@ import groovy.util.logging.Log
 
 /**
  * Applies the staging area configured for a command (the <code>staging</code> attribute):
- * rewrites paths of staged files and adds the shell hooks that move them into and out
+ * rewrites paths of staged files and adds the area's hooks that move them into and out
  * of the area.
  * <p>
- * After {@link #transform}, {@link #area} and {@link #plan} are set if the command is staged,
- * for use by host-side staging hooks.
+ * After {@link #transform}, {@link #area} and {@link #plan} are set if the command is staged.
  */
 @Log
 @CompileStatic
