@@ -38,6 +38,13 @@ abstract class StagingArea implements Serializable {
     List<String> companions = DEFAULT_COMPANIONS
 
     /**
+     * Apply the type-specific settings from the area's configuration entry
+     *
+     * @throws bpipe.PipelineError if the configuration is invalid
+     */
+    abstract void configure(Map areaConfig)
+
+    /**
      * @return  the directory holding everything staged for the given command
      */
     abstract String stageDir(String pipelineId, String commandId)

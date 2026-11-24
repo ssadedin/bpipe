@@ -119,9 +119,11 @@ dependencies {
     implementation 'software.amazon.nio.s3:aws-java-nio-spi-for-s3:2.5.0'
 
     // AWS SDK v2 (replaces the v1 modules above during the port)
-    implementation platform('software.amazon.awssdk:bom:2.25.0')
+    // Same version as aws-java-nio-spi-for-s3 brings in at runtime, so that we compile against what we ship
+    implementation platform('software.amazon.awssdk:bom:2.45.1')
     implementation 'software.amazon.awssdk:ec2'
     implementation 'software.amazon.awssdk:s3'
+    implementation 'software.amazon.awssdk:s3-transfer-manager'
     implementation 'software.amazon.awssdk:sqs'
     implementation 'software.amazon.awssdk:sts'
     implementation group: 'org.apache.tika', name: 'tika-core', version: '2.4.1'

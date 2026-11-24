@@ -3,6 +3,7 @@ package bpipe.staging
 import java.nio.file.Path
 import java.nio.file.Paths
 
+import bpipe.PipelineError
 import bpipe.layers.CommandLayer
 import bpipe.layers.CommandLayers
 import bpipe.layers.ShellHook
@@ -33,6 +34,13 @@ class DirectoryStagingArea extends StagingArea {
 
     void setPath(String path) {
         this.@path = Paths.get(path).toAbsolutePath().normalize().toString()
+    }
+
+    @Override
+    void configure(Map areaConfig) {
+        if(!areaConfig.getOrDefault('path', null))
+            throw new PipelineError("The staging area '$name' must have a path configured")
+        setPath(String.valueOf(areaConfig.path))
     }
 
     @Override

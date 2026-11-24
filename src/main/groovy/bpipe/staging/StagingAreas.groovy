@@ -19,7 +19,8 @@ import groovy.transform.CompileStatic
 class StagingAreas {
 
     static final Map<String,Class<? extends StagingArea>> TYPES = [
-        directory: DirectoryStagingArea
+        directory: DirectoryStagingArea,
+        s3: S3StagingArea
     ]
 
     static StagingArea create(String name) {
@@ -50,11 +51,7 @@ class StagingAreas {
         if(areaConfig.containsKey('companions'))
             area.companions = Config.listValue(areaConfig, 'companions')
 
-        if(area instanceof DirectoryStagingArea) {
-            if(!areaConfig.getOrDefault('path', null))
-                throw new PipelineError("The staging area '$name' must have a path configured")
-            ((DirectoryStagingArea)area).setPath(String.valueOf(areaConfig.path))
-        }
+        area.configure(areaConfig)
 
         return area
     }

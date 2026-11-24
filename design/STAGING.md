@@ -21,7 +21,6 @@ Staging is **separate** from the cloud executors' `transfer` (rsync) feature. It
 - Fully dynamic scratch locations (for example `$TMPDIR` set per job). The staging area path is a constant in the config, which in practice is uniform across a cluster.
 - Undeclared outputs. Only declared outputs are moved back; anything else written to the staging area is discarded.
 - Keeping outputs after a failure. Staged files are always discarded, and Bpipe cleans up failed outputs anyway.
-- Containers (Docker/Singularity). Combining staging with a container is rejected with an error in v1 (see *Open Points*).
 - Derived paths such as `$input.prefix`, or paths built by hand inside the command. These are not rewritten (see *Safety property*).
 
 ## Configuration
@@ -33,6 +32,20 @@ stagingAreas {
         path = '/scratch'
         // optional: extensions of companion files to stage with a referenced input
         // companions = ['.bai', '.crai', '.csi', '.tbi', '.fai', '.dict', '.gzi', '.idx']
+    }
+}
+
+stagingAreas {
+    s3 {
+        type = 's3'
+        bucket = 'my-scratch-bucket'
+        // optional:
+        // prefix = 'bpipe'          key prefix
+        // region = 'us-east-1'      default: the region setting, AWS_REGION, then us-east-1
+        // path = '/tmp'             where outputs are written on the job host before upload
+        // cleanup = true            delete the run's objects when the pipeline succeeds
+        // profile = 'staging'       credentials profile for Bpipe's own transfers
+        // endpoint = 'http://...'   an S3 compatible store
     }
 }
 
@@ -109,7 +122,7 @@ It runs after `StorageResolver`, so `{bpipe:...}` storage tokens are already res
 - `String stagedPath(Path canonical, Command cmd)`: how a canonical path is presented to the command (`/scratch/.../abs/path` for a directory; `s3://bucket/prefix/abs/path` for S3 inputs).
 - `void addHooks(StagingPlan plan, CommandLayers layers)`: registers the shell hooks that stage files in and out, and a `HostHook` if the area needs work in the Bpipe process (not the directory area).
 
-`StagingAreas.create(name)` builds an area from `stagingAreas.<name>.type` (`directory` → `DirectoryStagingArea`, later `s3` → `S3StagingArea`). S3 inputs map to URLs, while S3 outputs map to a local directory on the instance and are uploaded by the epilogue. So the S3 area reuses the directory area's output handling.
+`StagingAreas.create(name)` builds an area from `stagingAreas.<name>.type` (`directory` → `DirectoryStagingArea`, `s3` → `S3StagingArea`) and calls its `configure(Map)` with the area's entry. S3 inputs map to URLs, while S3 outputs map to a local directory on the job host and are uploaded by a `JOB` post hook (see *Object store staging*).
 
 ### Limitations (accepted for v1)
 
@@ -179,6 +192,37 @@ Stopping was **not** functionally tested: in the development sandbox `ps` cannot
 
 Tests: `test-src/bpipe/layers/HostHooksTest.groovy` (ordering, exit status, failures, run-once, serialization) and `test-src/bpipe/executor/ThrottledDelegatingHostHookTest.groovy` (around a fake executor: start and wait order, deferred commands, changed exit status, failing hook, failing executor start, test mode, no hooks, and a command reloaded from its saved state completing its hooks). There is no functional test yet because no area uses host hooks; the S3 area will (step 9).
 
+### Object store staging (step 9)
+
+```
+HOST  beforeStart:   delete leftover objects at the output keys; upload inputs (+ companions), deduplicated
+JOB   pre:           export AWS_REGION, AWS_DEFAULT_REGION [, AWS_ENDPOINT_URL]; mkdir output dirs under the stage dir
+INNER pre:           the same exports (a container does not inherit the job shell's environment)
+      command:       reads s3://bucket/<prefix>/<canonical path>, writes <path>/bpipe-<user>-<pid>-<id>/<canonical path>
+JOB   post:          if rc = 0: aws s3 cp each output that exists to its key (failure → rc 1); rm -rf the stage dir
+HOST  afterComplete: if rc = 0: download each output that has an object, atomically, to its canonical path
+pipeline succeeded:  delete every object the run used (unless cleanup = false)
+```
+
+Classes: `ObjectStore` (interface: `toUrl`, `stat`, `upload`, `download`, `delete`, `remoteUploadCommand`, `remoteEnvironment`), `S3ObjectStore` (AWS SDK v2: `S3TransferManager` for multipart transfers, `DeleteObjects` in batches of 1000, path-style access for a custom `endpoint`), `ObjectStoreStagingArea` (generic hooks and key layout), `S3StagingArea` (`type = 's3'`: configuration), `ObjectStoreTransfers` (process-wide deduplication and cleanup). Carried over from `design/S3_TRANSFER_MODE.md`:
+
+- **Key layout:** `<prefix>/<canonical absolute path>`, so the same file is the same object across commands and runs. `prefix` defaults to `bpipe`.
+- **Deduplication:** uploads set `bpipe-size` and `bpipe-mtime` metadata, and are skipped if the object's metadata matches the local file (including in later runs, for example after `bpipe retry`). Within a run, commands sharing an input wait on one upload (a `FutureTask` per store, key and file version), and a downloaded output is recorded as matching its object, so it is not uploaded again when a later staged command reads it.
+- **Cleanup:** objects used by the run (inputs and outputs) are deleted when the pipeline succeeds (a `PipelineEvent.FINISHED` listener), and kept after a failure for reuse. A bucket lifecycle rule on the prefix is still recommended for abandoned runs. `cleanup = false` keeps them.
+- **Outputs only travel when the command succeeds,** as with directory staging. An output the command did not create is skipped (Bpipe's output checks report it). Leftover objects at output keys are deleted before the command starts, so a stale object from an earlier run is never downloaded as an output.
+
+New decisions:
+
+- **Upload of outputs happens in the job, before it ends,** so the job's resources (for example a cloud instance) can be released before Bpipe downloads them. Bpipe downloads in `afterComplete`, which runs after the command's resources are released.
+- **Credentials are never written into jobs or saved commands.** The Bpipe process uses the area's `profile`, else the top-level `accessKey`/`accessSecret` (as for the EC2 executor), else the AWS SDK default chain. On the job host, `aws` and the command's tools use their own credentials (an instance profile on EC2, the user's configuration on a cluster). `S3ObjectStore` keeps only the profile name; the client is transient.
+- **Environment in both layers.** The region (and the endpoint, if set) is exported in the `JOB` layer, for `aws s3 cp`, and in the `INNER` layer, because a container does not inherit the job shell's environment.
+- **`endpoint`** supports S3 compatible stores (MinIO, Ceph), and is what makes the functional test possible without AWS.
+- **Region** defaults to the configuration's `region` (normally the EC2 executor's), then `AWS_REGION` / `AWS_DEFAULT_REGION`, then `us-east-1`. Without an endpoint the client enables global bucket access, so a bucket in another region still works (at a cost).
+
+Tests: `test-src/bpipe/staging/ObjectStoreStagingTest.groovy` uses a `LocalDirObjectStore` (a directory as a bucket; its URLs are paths, and its remote upload is `cp`), running the generated job shell under `bash`, `bash -e` and `sh -e` with the host hooks: the full cycle including a companion index, a failed command, failures to upload (job host) and download (Bpipe) and to upload an input, a stale output object, deduplication (within a run, across runs, concurrent, of a returned output), and cleanup on success, failure and with `cleanup = false`; plus S3 configuration, upload command and environment. Functional test `tests/staging_s3` (skipped without docker): an `adobe/s3mock` server, with `aws` run from the `amazon/aws-cli` image; the staged command reads its input and companion index from `s3://` URLs, the output comes back, the scratch directory and the bucket are empty after success, and a re-run is up to date. Verified to fail when `cleanup = false`.
+
+Not covered here (no AWS in the development sandbox): real S3, the AWS EC2 executor, and a tool reading S3 inside a container (see step 10).
+
 ## Implementation Checklist
 
 - [x] **1. Config + `StagingArea`/`StagingAreas`/`DirectoryStagingArea` + path mapping.** Unit tests: staged path layout, relative/absolute/`..` normalisation, unknown area or type errors.
@@ -191,8 +235,11 @@ Tests: `test-src/bpipe/layers/HostHooksTest.groovy` (ordering, exit status, fail
 - [x] **6. Command layer model.** `ShellHook`, `CommandLayer`, `CommandLayers` (rendering), rendered in `runProcessors()`; directory staging moved from a hand-built wrapper onto a `JOB` hook. Unit tests in `test-src/bpipe/layers/CommandLayersTest.groovy`.
 - [x] **7. Containers as layer boundaries** (see *Containers as boundaries*). Docker functional tests added first and run against the old code as a baseline (`docker_basic`, `docker_fail` passed; stopping was found not to work). Docker / Singularity are `ContainerBoundary`s for all containerised commands; stage directory mounted automatically; staging + container restriction lifted; `--init`; `displayCommand` for user-facing text; AWS mount removed. Singularity is covered by unit tests only (not installed in the sandbox).
 - [x] **8. Host hooks** (`beforeStart` / `afterComplete`) in `ThrottledDelegatingCommandExecutor` (see *Host hooks*).
-- [ ] **9. S3 area:** the `ObjectStore` abstraction, `S3StagingArea` (upload in `beforeStart`, `aws s3 cp` of outputs as a `JOB` post hook, download in `afterComplete`), and cleanup on pipeline success. Carries over the decisions from `design/S3_TRANSFER_MODE.md` (dedup, `instanceProfile`, `AWS_REGION`, cleanup policy), plus credentials inside containers (the IMDSv2 hop limit for Docker on EC2).
-- [ ] **10. Validate S3 staging with the AWS EC2 executor and `transfer=false`** (needs real AWS). Record any executor-specific changes that turned out to be needed.
+- [x] **9. S3 area:** the `ObjectStore` abstraction, `S3StagingArea` (upload in `beforeStart`, `aws s3 cp` of outputs as a `JOB` post hook, download in `afterComplete`), and cleanup on pipeline success (see *Object store staging*). Area configuration moved into `StagingArea.configure(Map)`.
+- [ ] **10. Validate S3 staging with the AWS EC2 executor and `transfer=false`** (needs real AWS). Record any executor-specific changes that turned out to be needed. Carried over from step 9:
+  - Credentials for tools inside a container on EC2: IMDSv2 with a hop limit of 1 cannot be reached from Docker's bridge network, so the executor should launch instances with `HttpPutResponseHopLimit = 2` when containers are used (or always).
+  - Validation from `design/S3_TRANSFER_MODE.md`: an error if `instanceProfile` is not set for an EC2 command staged in S3; a check for the `aws` tool on the instance; a warning if the bucket's region differs from the executor's.
+  - Whether the `transfer` (rsync) option must be off for staged commands, or can coexist.
 - [ ] **11. Docs:** `docs/Guides/` page for staging.
 
 ### Prototype notes (steps 1–5)
@@ -209,4 +256,5 @@ Tests: `test-src/bpipe/layers/HostHooksTest.groovy` (ordering, exit status, fail
 - Functional test of stopping a containerised command, on a system where `ps` works.
 - User-configurable hooks (for example `pre_command` / `post_command` for the `JOB` or `INNER` layer, generalising the template-only `post_cmd`): not yet in scope.
 - `bpipe test` shows the command before staging (canonical paths), via `displayCommand`. The staged command is in the Bpipe log.
-- Reconnecting to a running command after Bpipe restarts: harmless for directory areas (all in-job). Host hooks complete when the resumed command is waited for (step 8). But a command that **finished while Bpipe was not running** is not waited for on resume (`waitForResumableOutputs` treats it as complete), so its `afterComplete` never runs. For S3 that means outputs are never downloaded; to be handled in step 9.
+- Reconnecting to a running command after Bpipe restarts: harmless for directory areas (all in-job). Host hooks complete when the resumed command is waited for (step 8). But a command that **finished while Bpipe was not running** is not waited for on resume (`waitForResumableOutputs` treats it as complete), so its `afterComplete` never runs. For S3, its outputs stay in the bucket and are not downloaded, so Bpipe's output checks then fail the stage, and a re-run repeats the command. Not yet handled: it needs the resume path to wait for (or otherwise collect the exit status of) completed commands that have started host hooks, which changes resume behaviour for every executor and needs testing on them.
+- Credentials for tools reading S3 inside a container off EC2 (for example on a cluster with keys in the user's environment): the container does not get the user's AWS environment or `~/.aws`. Users can pass them through container options for now.

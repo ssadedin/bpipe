@@ -1,0 +1,10 @@
+#!/bin/bash
+# Stands in for the aws command line tool: runs it in a container that can reach the
+# local S3 server, with the test directory mounted at the same path. No -i: the job
+# script is read from stdin, and the container must not consume it.
+exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+    -e AWS_REGION -e AWS_DEFAULT_REGION -e AWS_ENDPOINT_URL \
+    -e HOME=/tmp \
+    -v "$STAGING_S3_TEST_DIR:$STAGING_S3_TEST_DIR" -w "$PWD" \
+    amazon/aws-cli:2.27.0 "$@"
