@@ -145,6 +145,18 @@ class Command implements Serializable {
      */
     String originalCommand
 
+    /**
+     * The environment variables configured for this command (the <code>env</code> block in
+     * configuration), resolved and validated by
+     * {@link bpipe.processors.EnvironmentVariableSetter} just before the command starts.
+     * <p>
+     * Executors that support it deliver these through a <code>job.env</code> file loaded by
+     * the script they generate (see {@link bpipe.executor.JobEnvironment}), so they never
+     * appear in {@link #command}. Saved with the command as a record of the environment it
+     * ran with. Must only ever hold non-secret values, since it is serialized to disk.
+     */
+    Map<String,String> env
+
     @CompileStatic
     Map getConfig(List<PipelineFile> inputs) {
 

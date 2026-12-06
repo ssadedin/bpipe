@@ -131,6 +131,14 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
         List<String> shell = command.shell ?: ['bash']
 
         File cmdFile = new File(jobDir, "cmd.sh")
+
+        // Environment configured for the command: written to job.env on the remote host
+        // (and locally, as a record) and loaded at the start of the command's shell
+        String remoteEnvFile = new File(new File(exitFile).absoluteFile.parentFile, JobEnvironment.FILE_NAME).path
+        JobEnvironment.write(jobDir, command)
+        String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
+        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile, "echo 1 > ${JobEnvironment.shellQuote(exitFile)}; exit 1") : ''
+
         String cmdText = 
         """
             mkdir -p ${new File(exitFile).absoluteFile.parentFile.path}
@@ -138,9 +146,12 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
             cd $commandWorkDir || { echo "Unable to change to expected working directory: $commandWorkDir > /dev/stderr"; exit 1; }
 
             echo \$\$ | tee ${getPipelineTmpDir()}/$command.id
-
+        """.stripIndent() +
+            envWriter + 
+        """
             nohup ${shell.join(' ')} <<'BPIPEEOF' > ${remoteOutputPath} 2> ${remoteErrorPath} &
         """.stripIndent() +
+            envLoader +
             command.command.stripIndent() +
         """
             echo \$? > ${exitFile}

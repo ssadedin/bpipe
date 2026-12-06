@@ -119,7 +119,8 @@ class LocalCommandExecutor implements CommandExecutor, ForwardHost {
           File cmdScript = new File(jobDir, CMD_FILENAME)
           if(cmd != null) {
               log.info "No preallocated command executor: running command $id directly"
-              cmdScript.text = cmd
+              // Environment configured for the command arrives via job.env, loaded by the script
+              cmdScript.text = JobEnvironment.scriptWithLoader(new File(jobDir), command, cmd)
           }
           else {
               log.info "Local command executor is preallocated: will wait for command"

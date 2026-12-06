@@ -224,6 +224,11 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         if(cfg.containsKey('uv_project') && cfg.get('uv_project') != null) {
             msg += "\n        in uv project: " + cfg.get('uv_project')
         }
+        // The configured environment is not part of the command text (see JobEnvironment),
+        // so show which variables would be set. Names only: values may be long or sensitive.
+        if(cmd.env) {
+            msg += "\n        with environment variables: " + cmd.env.keySet().join(', ')
+        }
         if(cmd.staging != null) {
             msg += "\n\n        (outputs would be copied from staged directory ${cmd.staging.stagedDirs.join(', ')} instead)"
             if(cmd.staging.indexFiles)
@@ -270,7 +275,7 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         
         
         List<CommandProcessor> processors = [
-            new EnvironmentVariableSetter(), 
+            new EnvironmentVariableSetter(commandExecutor), 
             new CondaEnvContainerWrapper(),
             new UvEnvWrapper(),
             new MemoryLimitReplacer(), 

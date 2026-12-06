@@ -566,6 +566,15 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         List<String> shell = command.shell ?: ['bash']
 
         File cmdFile = new File(jobDir, "cmd.sh")
+
+        // Environment configured for the command: written to job.env on the instance (and
+        // locally, as a record) and loaded at the start of the command's shell. The pipeline
+        // tmp dir is used because it is mounted into docker containers on the instance.
+        String remoteEnvFile = new File(getPipelineTmpDir(), JobEnvironment.FILE_NAME).path
+        JobEnvironment.write(jobDir, command)
+        String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
+        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile, "echo 1 > ${JobEnvironment.shellQuote(exitFile)}; exit 1") : ''
+
         String cmdText = 
         """
             mkdir -p ${new File(exitFile).absoluteFile.parentFile.path}
@@ -575,9 +584,12 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             sudo mkdir -p $commandWorkDir && sudo chown \$USER $commandWorkDir
 
             cd $commandWorkDir || { echo "Unable to change to expected working directory: $workingDirectory > /dev/stderr"; exit 1; }
-
+        """.stripIndent() +
+            envWriter +
+        """
             nohup ${shell.join(' ')} <<'BPIPEEOF' > ${remoteOutputPath} 2> ${remoteErrorPath} &
         """.stripIndent() +
+            envLoader +
             command.command.stripIndent() +
         """
             echo \$? > ${exitFile}

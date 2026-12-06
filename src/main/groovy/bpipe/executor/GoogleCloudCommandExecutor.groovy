@@ -234,6 +234,15 @@ class GoogleCloudCommandExecutor extends CloudExecutor {
         log.info "Working directory for command $command.id is $commandWorkDir"
         
         File cmdFile = new File(jobDir, "cmd.sh")
+
+        // Environment configured for the command: written to a job.env file on the instance
+        // (and locally, as a record) and loaded before the command runs
+        String remoteEnvFile = ".bpipe/gcloud/${command.id}.${JobEnvironment.FILE_NAME}"
+        JobEnvironment.write(jobDir, command)
+        String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
+        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile) : ''
+
+        // Note the env code is multi-line and unindented, so it is added after stripIndent()
         cmdFile.text = """
             cd $commandWorkDir || { echo "Unable to change to expected working directory: $commandWorkDir"; exit 1; }
 
@@ -241,6 +250,7 @@ class GoogleCloudCommandExecutor extends CloudExecutor {
 
             echo \$\$ > .bpipe/gcloud/$command.id
 
+        """.stripIndent() + envWriter + envLoader + """
             $command.command
         """.stripIndent()
         

@@ -200,7 +200,8 @@ class CustomCommandExecutor implements PersistentExecutor, ForwardHost {
     void setEnvironment(Map env) {
         String commandScript = '.bpipe/commandtmp/'+command.id+'/'+command.id+'.sh'
         File commandScriptFile = new File(commandScript)
-        commandScriptFile.text = command.command
+        // Environment configured for the command arrives via job.env, loaded by the script
+        commandScriptFile.text = JobEnvironment.scriptWithLoader(commandScriptFile.parentFile, command, command.command)
         commandScriptFile.setExecutable(true)
         String shell = command.shell ? command.shell.join(' ') : 'bash -e'
    
