@@ -108,6 +108,11 @@ class AWSEC2CommandExecutor extends CloudExecutor {
 
     transient List<Process> logsProcesses
     
+    /**
+     * Tracks contact with the instance across status probes: see {@link ProbeHealth}
+     */
+    protected transient ProbeHealth probeHealthTracker
+    
     boolean autoShutdown = true
 
     boolean autoStop = false
@@ -162,44 +167,96 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         }
         else
         if(processId != null) {
-            log.info "Checking Exit code for ${commandId}"
-            try {
-//                ExecutedProcess probe = ssh(commandTimeout:10000, "bash -c 'if [ -e ${exitFile} ]; then cat ${exitFile}; else echo running;  fi; exit 0;'")
-                ExecutedProcess probe = ssh("date > /tmp/${commandId}.bpipecheck ;  if [ -e ${exitFile} ]; then exit \$(head -n 1 ${exitFile}); fi; exit 192;", 
-                    execOptions: [throwOnError:false, out: System.out, err: System.err, timeout: 10000]
-                )
-                
-                String probeOutput
-                if(probe.timedOut || probe.exitValue == 192) {
-                    probeOutput = "running"
-                }
-                else {
-                    probeOutput = probe.exitValue
-                }
-
-                log.info "Probe output from command $commandId: [$probeOutput]"
-                if(probeOutput == "running") {
-                    return CommandStatus.RUNNING
-                }
-                else
-                if(probeOutput.isInteger()) {
-                    this.exitCode = probeOutput.toInteger() 
-                    log.info "Probe of $this returned exit code $exitCode"
-                    this.finished = true
-                    cleanup()
-                    return CommandStatus.COMPLETE
-                }
-            }
-            catch(Exception e) {
-                this.finished = true
-                log.info "Error in probe: treating command ${commandId} as finished due to $e"
-                this.exitCode = -1
-                cleanup()
-                return CommandStatus.COMPLETE
-            }
+            return probeStatus()
         }
         else
             assert false // I think this shouldn't happen
+    }
+    
+    /**
+     * Probe the instance over ssh to find out whether the command has written its exit file.
+     * <p>
+     * Synchronized so that concurrent callers of {@link #status()} (there are several) cannot
+     * both observe completion and both run {@link #cleanup()} (terminating the instance twice).
+     * The cost is that a caller may wait for one in-flight probe (bounded by its 10s timeout).
+     * <p>
+     * See {@link ProbeHealth} for how failures to contact the instance are treated.
+     */
+    private synchronized String probeStatus() {
+        
+        if(finished) // another thread may have completed us while we waited for the lock
+            return CommandStatus.COMPLETE
+        
+        log.info "Checking Exit code for ${commandId}"
+        
+        ProbeHealth health = probeHealth()
+        ProbeHealth.Verdict verdict
+        try {
+            ExecutedProcess probe = ssh("date > /tmp/${commandId}.bpipecheck ;  if [ -e ${exitFile} ]; then exit \$(head -n 1 ${exitFile}); fi; exit ${ProbeHealth.STILL_RUNNING_EXIT_CODE};", 
+                execOptions: [throwOnError:false, out: System.out, err: new StringBuilder(), timeout: 10000]
+            )
+            verdict = health.interpret(probe)
+        }
+        catch(Exception e) {
+            verdict = health.interpret(null, e)
+        }
+        
+        log.info "Probe of command $commandId on $instanceId: $verdict"
+        
+        switch(verdict.state) {
+            case ProbeHealth.State.RUNNING:
+                if(verdict.message && health.consecutiveFailures == 1)
+                    System.err.println "WARNING: unable to contact AWS instance $instanceId ($hostname) to check on command $commandId: will keep trying ($verdict.message)"
+                return CommandStatus.RUNNING
+                
+            case ProbeHealth.State.EXITED:
+                this.exitCode = verdict.exitCode
+                log.info "Probe of $this returned exit code $exitCode"
+                break
+                
+            case ProbeHealth.State.UNREACHABLE:
+                // Ask EC2 what happened, purely so the error says whether the instance is gone 
+                // or whether it is alive but we just can't reach it
+                String instanceState = queryInstanceStateQuietly()
+                String msg = "Unable to contact AWS instance $instanceId ($hostname) for command $commandId " +
+                             "(instance state according to EC2: $instanceState): treating command as failed. $verdict.message"
+                log.severe msg
+                System.err.println "ERROR: $msg"
+                this.exitCode = -1
+                break
+        }
+
+        this.finished = true
+        cleanup()
+        return CommandStatus.COMPLETE
+    }
+    
+    /**
+     * The probe health tracker is created lazily, and is transient: see {@link ProbeHealth}
+     * for why. Not named as a getter so it does not appear as a property (eg: in toString).
+     */
+    private synchronized ProbeHealth probeHealth() {
+        if(probeHealthTracker == null)
+            probeHealthTracker = ProbeHealth.fromConfig(command?.rawProcessedConfig)
+        return probeHealthTracker
+    }
+    
+    /**
+     * @return  the EC2 state name of this executor's instance (eg: running, terminated), 
+     *          or a description of why it could not be determined. Never throws.
+     */
+    private String queryInstanceStateQuietly() {
+        try {
+            if(ec2 == null)
+                this.createClient(this.command.getConfig(this.command.inputs))
+            List<Instance> instances = (List<Instance>)describeInstance()*.reservations*.instances.flatten()
+            Instance instance = instances.find { it.instanceId == instanceId }
+            return instance ? instance.state.name : 'not found'
+        }
+        catch(Exception e) {
+            log.info "Unable to query state of instance $instanceId: $e"
+            return "unknown ($e.message)"
+        }
     }
     
     void disconnectLogs() {
@@ -226,7 +283,14 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             // by shutting down this way, the instance will live long enough that the user can log in to debug something
             // or otherwise capture the state
             log.info "Stopping instance $instanceId because autoShutdown=$autoShutdown and autoStop=$autoStop"
-            this.ssh("sudo shutdown +5")
+            // Guarded: we may be cleaning up precisely because the instance is unreachable,
+            // and an ssh failure here must not escape from status()
+            try {
+                this.ssh("sudo shutdown +5")
+            }
+            catch(Exception e) {
+                log.warning "Unable to schedule shutdown of instance $instanceId: $e"
+            }
         }
         else
         if(autoShutdown) {
@@ -256,7 +320,7 @@ class AWSEC2CommandExecutor extends CloudExecutor {
 
     @Override
     public String statusMessage() {
-        return "${runningCommand?:'pending command'} running on AWSEC2 instance $instanceId ($hostname)";
+        return "${runningCommand?:'pending command'} running on AWSEC2 instance $instanceId ($hostname)" + (probeHealthTracker?.statusSuffix ?: '');
     }
 
     @Override

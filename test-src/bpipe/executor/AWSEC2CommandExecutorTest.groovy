@@ -6,7 +6,11 @@ import static org.junit.Assert.*
 import org.junit.Before
 import org.junit.BeforeClass
 
+import java.util.function.LongSupplier
+
 import bpipe.Command
+import bpipe.CommandStatus
+import bpipe.ExecutedProcess
 import bpipe.CommandId
 import bpipe.Utils
 
@@ -112,5 +116,62 @@ class AWSEC2CommandExecutorTest {
         userData = awse.resolveUserData([:])
         assert !userData : "should not have user data when neither walltime or initScript is set"
 
+    }
+
+    /**
+     * Executor whose ssh() returns a scripted sequence of probe exit codes (or throws for null)
+     */
+    static class ScriptedProbeAWSExecutor extends AWSEC2CommandExecutor {
+        List<Integer> probeExitCodes
+        
+        @Override
+        public ExecutedProcess ssh(Map options=[:], String cmd, Closure builder=null) {
+            Integer code = probeExitCodes.remove(0)
+            if(code == null)
+                throw new IOException('Simulated ssh I/O error')
+            return new ExecutedProcess(exitValue: code, out: new StringBuilder(), err: new StringBuilder('Connection reset by peer'))
+        }
+    }
+    
+    ScriptedProbeAWSExecutor scriptedExecutor(List<Integer> codes, LongSupplier clock) {
+        def awse = new ScriptedProbeAWSExecutor(probeExitCodes: codes, processId: '123', hostname: 'test.host', 
+                                                instanceId: 'i-test', autoShutdown: false, commandId: 'cmd1')
+        awse.probeHealthTracker = new ProbeHealth(60000L, clock)
+        return awse
+    }
+    
+    @Test
+    void 'transient ssh failures while probing do not complete the command'() {
+        long now = 0
+        def awse = scriptedExecutor([192, 255, null, 255, 192, 7], { now } as LongSupplier)
+        
+        assert awse.status() == CommandStatus.RUNNING.name()
+        4.times { 
+            now += 5000
+            assert awse.status() == CommandStatus.RUNNING.name()
+        }
+        assert awse.statusMessage().contains('i-test')
+        assert !awse.finished
+        
+        assert awse.status() == CommandStatus.COMPLETE.name()
+        assert awse.exitCode == 7
+        assert awse.finished
+    }
+    
+    @Test
+    void 'command fails once instance unreachable beyond grace period'() {
+        long now = 0
+        def awse = scriptedExecutor([192, 255, 255], { now } as LongSupplier)
+        
+        assert awse.status() == CommandStatus.RUNNING.name()
+        now += 30000
+        assert awse.status() == CommandStatus.RUNNING.name()
+        assert awse.statusMessage().contains('unreachable')
+        now += 31000
+        assert awse.status() == CommandStatus.COMPLETE.name()
+        assert awse.exitCode == -1
+        
+        // Subsequent calls do not probe again
+        assert awse.status() == CommandStatus.COMPLETE.name()
     }
 }

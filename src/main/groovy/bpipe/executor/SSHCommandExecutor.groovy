@@ -233,45 +233,79 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
         }
         else
         if(processId != null) {
-            log.info "Checking Exit code for ${commandId} using exit file $exitFile"
-            try {
-                String absExitFilePath = "$workingDirectory/$exitFile"
-                // TODO: decide whether to hoist ssh function from AWS executor, or inline it
-                ExecutedProcess probe = ssh("date > /tmp/${commandId}.bpipecheck ;  if [ -e ${absExitFilePath} ]; then exit \$(head -n 1 ${absExitFilePath}); fi; exit 192;", 
-                    execOptions: [throwOnError:false, out: System.out, err: System.err, timeout: 10000]
-                )
-                
-                String probeOutput
-                if(probe.timedOut || probe.exitValue == 192) {
-                    probeOutput = "running"
-                }
-                else {
-                    probeOutput = probe.exitValue
-                }
-
-                log.info "Probe output from command $commandId: [$probeOutput]"
-                if(probeOutput == "running") {
-                    return CommandStatus.RUNNING
-                }
-                else
-                if(probeOutput.isInteger()) {
-                    this.exitCode = probeOutput.toInteger() 
-                    log.info "Probe of $this returned exit code $exitCode"
-                    this.finished = true
-                    cleanup()
-                    return CommandStatus.COMPLETE
-                }
-            }
-            catch(Exception e) {
-                this.finished = true
-                log.info "Error in probe: treating command ${commandId} as finished due to $e"
-                this.exitCode = -1
-                cleanup()
-                return CommandStatus.COMPLETE
-            }
+            return probeStatus()
         }
         else
             assert false // I think this shouldn't happen
+    }
+    
+    /**
+     * Probe the remote host over ssh to find out whether the command has written its exit file.
+     * <p>
+     * Synchronized so that concurrent callers of {@link #status()} cannot both observe 
+     * completion and both run {@link #cleanup()}. See {@link ProbeHealth} for how failures
+     * to contact the host are treated.
+     */
+    @CompileStatic
+    private synchronized String probeStatus() {
+        
+        if(finished) // another thread may have completed us while we waited for the lock
+            return CommandStatus.COMPLETE
+        
+        log.info "Checking Exit code for ${commandId} using exit file $exitFile"
+        
+        ProbeHealth health = probeHealth()
+        ProbeHealth.Verdict verdict
+        try {
+            String absExitFilePath = "$workingDirectory/$exitFile"
+            // TODO: decide whether to hoist ssh function from AWS executor, or inline it
+            ExecutedProcess probe = ssh("date > /tmp/${commandId}.bpipecheck ;  if [ -e ${absExitFilePath} ]; then exit \$(head -n 1 ${absExitFilePath}); fi; exit ${ProbeHealth.STILL_RUNNING_EXIT_CODE};", 
+                execOptions: [throwOnError:false, out: System.out, err: new StringBuilder(), timeout: 10000]
+            )
+            verdict = health.interpret(probe)
+        }
+        catch(Exception e) {
+            verdict = health.interpret(null, e)
+        }
+        
+        log.info "Probe of command $commandId on $hostname: $verdict"
+        
+        if(verdict.state == ProbeHealth.State.RUNNING) {
+            if(verdict.message && health.consecutiveFailures == 1)
+                System.err.println "WARNING: unable to contact $hostname to check on command $commandId: will keep trying ($verdict.message)"
+            return CommandStatus.RUNNING
+        }
+        
+        if(verdict.state == ProbeHealth.State.EXITED) {
+            this.exitCode = verdict.exitCode
+            log.info "Probe of $this returned exit code $exitCode"
+        }
+        else {
+            String msg = "Unable to contact $hostname for command $commandId: treating command as failed. $verdict.message"
+            log.severe msg
+            System.err.println "ERROR: $msg"
+            this.exitCode = -1
+        }
+        
+        this.finished = true
+        cleanup()
+        return CommandStatus.COMPLETE
+    }
+    
+    /**
+     * Tracks contact with the host across status probes: see {@link ProbeHealth}
+     */
+    protected transient ProbeHealth probeHealthTracker
+    
+    /**
+     * Created lazily since the tracker is transient. Not named as a getter so that it 
+     * does not appear as a property.
+     */
+    @CompileStatic
+    private synchronized ProbeHealth probeHealth() {
+        if(probeHealthTracker == null)
+            probeHealthTracker = ProbeHealth.fromConfig(command?.rawProcessedConfig)
+        return probeHealthTracker
     }
     
     @CompileStatic
@@ -409,7 +443,7 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
 
     @Override
     public String statusMessage() {
-        return "${runningCommand?:'pending command'} running via SSH instance on $hostname";
+        return "${runningCommand?:'pending command'} running via SSH instance on $hostname" + (probeHealthTracker?.statusSuffix ?: '');
     }
 
     @Override
