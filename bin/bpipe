@@ -48,7 +48,8 @@ BPIPE_OPTS_WITH_VALUE=" -d --dir --delay -a --autoarchive -f --filename -R -n --
 # This is a heuristic: the launcher does not parse the
 # command line properly (the Java side does that). Commands
 # that do not name the script (eg: retry, resume) leave
-# PIPELINE_SCRIPT_DIR empty.
+# PIPELINE_SCRIPT_DIR empty: see
+# resolve_pipeline_script_dir_from_history for those.
 #----------------------------------------------------------
 resolve_pipeline_script_dir() {
     PIPELINE_SCRIPT_DIR=""
@@ -74,6 +75,85 @@ resolve_pipeline_script_dir() {
                 ;;
         esac
     done
+}
+
+#----------------------------------------------------------
+# Commands that re-run a previous command (retry, resume,
+# remake, and dev with no script) do not name the pipeline
+# script: the Java side recovers the command line from
+# .bpipe/history (Runner.parseRetryArgs). Do the same here so
+# that the pipeline directory's .bpipe.env still applies.
+#
+# Arguments: the full command line (command first). Sets
+# PIPELINE_SCRIPT_DIR if the script could be found, otherwise
+# leaves it unchanged.
+#
+# The history line selected mirrors parseRetryArgs: the run
+# with the given job id if one is supplied (eg: bpipe retry
+# 1234, bpipe retry test 1234), otherwise the most recent one.
+#----------------------------------------------------------
+resolve_pipeline_script_dir_from_history() {
+    local command="$1"
+    shift
+
+    case "$command" in
+        retry|resume|remake|dev) ;;
+        *) return ;;
+    esac
+
+    [ -f .bpipe/history ] || return 0
+
+    # Find a job id: the first positional argument that is an
+    # integer, skipping -p/--param values. Only retry and resume
+    # accept one: remake's arguments are file names.
+    local job_id="" skip_next=false arg
+    if [ "$command" == "retry" ] || [ "$command" == "resume" ]; then
+        for arg in "$@"; do
+            if $skip_next; then
+                skip_next=false
+                continue
+            fi
+            case "$arg" in
+                -p|--param) skip_next=true ;;
+                -*|test|dev) ;;
+                *)
+                    if [[ "$arg" =~ ^[0-9]+$ ]]; then
+                        job_id="$arg"
+                    fi
+                    break
+                    ;;
+            esac
+        done
+    fi
+
+    # History lines are: <pid> TAB bpipe <mode> <args...>
+    local line
+    if [ -n "$job_id" ]; then
+        line=$(grep -a "^$job_id	" .bpipe/history | tail -n 1)
+    else
+        line=$(grep -av '^[[:space:]]*$' .bpipe/history | tail -n 1)
+    fi
+    [ -n "$line" ] || return 0
+
+    line="${line#*	}"
+    local hist_re='^bpipe [a-z]* (.*)$'
+    [[ "$line" =~ $hist_re ]] || return 0
+    line="${BASH_REMATCH[1]}"
+
+    # Runner.appendCommandToHistoryFile wraps arguments that contain
+    # spaces in single quotes; xargs splits on whitespace honouring them.
+    # If that fails (eg: an unbalanced quote in some argument), fall back
+    # to plain word splitting.
+    local -a hist_args=()
+    while IFS= read -r -d '' arg; do
+        hist_args+=("$arg")
+    done < <(printf '%s\n' "$line" | xargs printf '%s\0' 2>/dev/null)
+
+    resolve_pipeline_script_dir "${hist_args[@]}"
+    if [ -z "$PIPELINE_SCRIPT_DIR" ]; then
+        read -r -a hist_args <<< "$line"
+        resolve_pipeline_script_dir "${hist_args[@]}"
+    fi
 }
 
 #----------------------------------------------------------
@@ -188,6 +268,10 @@ load_bpipe_env_files() {
     load_bpipe_env_file "$PWD/.bpipe.env"
 
     resolve_pipeline_script_dir "$@"
+    if [ -z "$PIPELINE_SCRIPT_DIR" ]; then
+        resolve_pipeline_script_dir_from_history "$@"
+    fi
+
     if [ -n "$PIPELINE_SCRIPT_DIR" ]; then
         local run_dir_real pipeline_dir_real
         run_dir_real=$(pwd -P)

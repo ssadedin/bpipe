@@ -209,8 +209,9 @@ The file is read, not executed as a shell script, and supports a simple format:
 Bpipe records which files and variables were loaded in `.bpipe/bpipe.log`.
 
 The pipeline directory is found by looking for the first argument ending in `.groovy` or `.bpipe` on the
-command line, so it is not found for commands that do not name the pipeline script (for example,
-`bpipe retry` or `bpipe resume`). For those, only the run directory's `.bpipe.env` is loaded.
+command line. Commands that do not name the pipeline script but re-run a previous command (`bpipe retry`,
+`bpipe resume`, `bpipe remake`) use the pipeline script of the command they re-run, taken from the
+run directory's history (see `bpipe history`), so the pipeline directory's `.bpipe.env` applies to them too.
 
 To disable loading `.bpipe.env` files, set `BPIPE_ENV_FILES=false`.
 
