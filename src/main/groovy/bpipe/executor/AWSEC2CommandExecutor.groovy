@@ -570,12 +570,18 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         // Environment configured for the command: written to job.env on the instance (and
         // locally, as a record) and loaded at the start of the command's shell. The pipeline
         // tmp dir is used because it is mounted into docker containers on the instance.
+        // Secrets likewise go to secrets.env, but are only ever in the private launch script
+        // (see JobSecrets), never in cmd.sh or the log.
         String remoteEnvFile = new File(getPipelineTmpDir(), JobEnvironment.FILE_NAME).path
+        String remoteSecretsFile = new File(getPipelineTmpDir(), JobSecrets.FILE_NAME).path
+        String onMissing = "echo 1 > ${JobEnvironment.shellQuote(exitFile)}; exit 1"
         JobEnvironment.write(jobDir, command)
         String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
-        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile, "echo 1 > ${JobEnvironment.shellQuote(exitFile)}; exit 1") : ''
+        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile, onMissing) : ''
+        String secretsWriter = JobSecrets.remoteWriter(command, remoteSecretsFile)
+        String secretsLoader = secretsWriter ? JobSecrets.loader(remoteSecretsFile, onMissing) : ''
 
-        String cmdText = 
+        String cmdHead = 
         """
             mkdir -p ${new File(exitFile).absoluteFile.parentFile.path}
 
@@ -585,11 +591,14 @@ class AWSEC2CommandExecutor extends CloudExecutor {
 
             cd $commandWorkDir || { echo "Unable to change to expected working directory: $workingDirectory > /dev/stderr"; exit 1; }
         """.stripIndent() +
-            envWriter +
+            envWriter
+
+        String cmdTail =
         """
             nohup ${shell.join(' ')} <<'BPIPEEOF' > ${remoteOutputPath} 2> ${remoteErrorPath} &
         """.stripIndent() +
             envLoader +
+            secretsLoader +
             command.command.stripIndent() +
         """
             echo \$? > ${exitFile}
@@ -597,6 +606,8 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             BPIPEEOF
         """.stripIndent()
         
+        String cmdText = cmdHead + cmdTail
+
         cmdFile.text = cmdText
         
         log.info "Executing AWS wrapper command:\n\n=====\n$cmdText\n=======\n"
@@ -605,11 +616,18 @@ class AWSEC2CommandExecutor extends CloudExecutor {
 
         log.info "Launching command saved in $cmdFile using: " + sshCommand.join(' ')
         
-        ExecutedProcess proc = Utils.executeCommand([:], sshCommand) {
-            redirectInput(cmdFile)
+        File launchFile = secretsWriter ? JobSecrets.launchScript(jobDir, cmdHead + secretsWriter + cmdTail) : cmdFile
+        try {
+            ExecutedProcess proc = Utils.executeCommand([:], sshCommand) {
+                redirectInput(launchFile)
+            }
+
+            waitForProcessIdInOutput(proc)
         }
-        
-        waitForProcessIdInOutput(proc)
+        finally {
+            if(launchFile != cmdFile)
+                JobSecrets.deleteQuietly(launchFile)
+        }
        
         this.acquiring = false
         

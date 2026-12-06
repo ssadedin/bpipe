@@ -22,6 +22,7 @@ import bpipe.Utils
 import bpipe.processors.CondaEnvContainerWrapper
 import bpipe.processors.DockerContainerWrapper
 import bpipe.processors.EnvironmentVariableSetter
+import bpipe.processors.SecretsResolver
 import bpipe.processors.UvEnvWrapper
 import bpipe.processors.MemoryLimitReplacer
 import bpipe.processors.SingularityContainerWrapper
@@ -198,6 +199,9 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
 
         cmd.command = cmd.staging.toScript(cmd.originalCommand)
 
+        // Copying staged files needs no secrets, so don't issue any
+        cmd.secrets = null
+
         log.info "Replacing executor $commandExecutor with local executor to copy staged outputs for command $cmd.id"
         this.commandExecutor = new LocalCommandExecutor()
 
@@ -228,6 +232,10 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         // so show which variables would be set. Names only: values may be long or sensitive.
         if(cmd.env) {
             msg += "\n        with environment variables: " + cmd.env.keySet().join(', ')
+        }
+        // Secrets are not issued in test mode: only their names are known
+        if(cmd.secrets) {
+            msg += "\n        with secrets: " + cmd.secrets.join(', ')
         }
         if(cmd.staging != null) {
             msg += "\n\n        (outputs would be copied from staged directory ${cmd.staging.stagedDirs.join(', ')} instead)"
@@ -276,6 +284,7 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
         
         List<CommandProcessor> processors = [
             new EnvironmentVariableSetter(commandExecutor), 
+            new SecretsResolver(commandExecutor),
             new CondaEnvContainerWrapper(),
             new UvEnvWrapper(),
             new MemoryLimitReplacer(), 
@@ -319,6 +328,9 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
             return waitWithReschedule()
         }
         finally {
+            // The job deletes its secrets file when it starts, but may never have started
+            JobSecrets.deleteFor(this.command)
+
             log.info "Releasing ${resources.size()} resources"
             releaseAll()
             log.info "Released ${resources.size()} resources"

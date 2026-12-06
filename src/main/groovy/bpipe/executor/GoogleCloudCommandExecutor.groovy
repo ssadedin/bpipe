@@ -236,23 +236,32 @@ class GoogleCloudCommandExecutor extends CloudExecutor {
         File cmdFile = new File(jobDir, "cmd.sh")
 
         // Environment configured for the command: written to a job.env file on the instance
-        // (and locally, as a record) and loaded before the command runs
+        // (and locally, as a record) and loaded before the command runs. Secrets likewise go
+        // to secrets.env, but are only ever in the private launch script (see JobSecrets),
+        // never in cmd.sh.
         String remoteEnvFile = ".bpipe/gcloud/${command.id}.${JobEnvironment.FILE_NAME}"
+        String remoteSecretsFile = ".bpipe/gcloud/${command.id}.${JobSecrets.FILE_NAME}"
         JobEnvironment.write(jobDir, command)
         String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
         String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile) : ''
+        String secretsWriter = JobSecrets.remoteWriter(command, remoteSecretsFile)
+        String secretsLoader = secretsWriter ? JobSecrets.loader(remoteSecretsFile) : ''
 
         // Note the env code is multi-line and unindented, so it is added after stripIndent()
-        cmdFile.text = """
+        String cmdHead = """
             cd $commandWorkDir || { echo "Unable to change to expected working directory: $commandWorkDir"; exit 1; }
 
             mkdir -p .bpipe/gcloud
 
             echo \$\$ > .bpipe/gcloud/$command.id
 
-        """.stripIndent() + envWriter + envLoader + """
+        """.stripIndent() + envWriter
+
+        String cmdTail = envLoader + secretsLoader + """
             $command.command
         """.stripIndent()
+
+        cmdFile.text = cmdHead + cmdTail
         
         def sshCommand = ["$sdkHome/bin/gcloud","compute","ssh"] + projectArguments + zoneFlag + ["--command","bash",this.instanceId]
         
@@ -261,13 +270,22 @@ class GoogleCloudCommandExecutor extends CloudExecutor {
         File stdOut = new File(jobDir,"cmd.out")
         File stdErr = new File(jobDir,"cmd.err")
         
+        File launchFile = secretsWriter ? JobSecrets.launchScript(jobDir, cmdHead + secretsWriter + cmdTail) : cmdFile
+
         ProcessBuilder pb = new ProcessBuilder((List<String>)sshCommand*.toString())
         pb.redirectOutput(stdOut)
           .redirectError(stdErr)
-          .redirectInput(cmdFile)
+          .redirectInput(launchFile)
         
         this.command = command
-        this.process = pb.start()
+        try {
+            // The process has the launch script open once started, so it can be deleted
+            this.process = pb.start()
+        }
+        finally {
+            if(launchFile != cmdFile)
+                JobSecrets.deleteQuietly(launchFile)
+        }
         this.acquiring = false
         
         forward(stdOut, outputLog) 

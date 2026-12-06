@@ -126,6 +126,9 @@ Bpipe stops with an error if either rule is broken. The file uses the same forma
 Pooled executors do not yet support `job.env`. For those, Bpipe still adds the variables to the
 start of the command.
 
+Do not use `env` for passwords, tokens or other sensitive values, since they are recorded in
+`job.env` and in Bpipe's saved command records. Use [secrets](Secrets.md) instead.
+
 
 ### Per-Environment Settings
 

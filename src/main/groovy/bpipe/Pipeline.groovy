@@ -622,6 +622,19 @@ public class Pipeline implements ResourceRequestor {
         Runner.running = true
 
         def mode = Config.config.mode 
+
+        // Report mistakes in secrets configuration (eg: a stage requiring a secret that is
+        // not defined) before anything runs, rather than when the stage is reached
+        if(mode in ["run","resume"]) {
+            try {
+                bpipe.secrets.SecretManager.instance.validateReferences(Config.userConfig)
+            }
+            catch(PipelineError e) {
+                System.err.println("\nError in secrets configuration: " + e.message + "\n")
+                Runner.exit(1)
+            }
+        }
+
         if(mode in ["run","documentation","register","resume"]) // todo: documentation should be its own mode! but can't support that right now
             pipeline.execute(inputFile, host, pipelineBuilder)
         else

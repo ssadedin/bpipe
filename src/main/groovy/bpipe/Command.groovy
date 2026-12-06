@@ -157,6 +157,16 @@ class Command implements Serializable {
      */
     Map<String,String> env
 
+    /**
+     * Names of the secrets this command requires (the <code>secrets</code> setting in its
+     * stage or command configuration), resolved by {@link bpipe.processors.SecretsResolver}.
+     * <p>
+     * Only the names are held here: the values are issued when the executor submits the job
+     * and are delivered through a <code>secrets.env</code> file (see
+     * {@link bpipe.executor.JobSecrets}), so they are never saved with the command.
+     */
+    List<String> secrets
+
     @CompileStatic
     Map getConfig(List<PipelineFile> inputs) {
 

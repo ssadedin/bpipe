@@ -113,6 +113,7 @@ dependencies {
     implementation group: 'com.amazonaws', name: 'aws-java-sdk-ec2', version: '1.12.25'
     implementation group: 'com.amazonaws', name: 'aws-java-sdk-s3', version: '1.12.25'
     implementation 'com.amazonaws:aws-java-sdk-sqs:1.12.25'
+    implementation 'com.amazonaws:aws-java-sdk-sts:1.12.25'
     implementation 'com.amazonaws:amazon-sqs-java-messaging-lib:1.1.2'
 
     implementation group: 'com.upplication', name: 's3fs', version: '2.2.2'

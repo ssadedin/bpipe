@@ -41,8 +41,8 @@ import groovy.util.logging.Log
  * <code>.bpipe/commands</code>, output fingerprints, reports. Keeping the environment out of
  * the command text keeps that record honest, gives a durable per-command record of the
  * environment (the file itself, plus {@link Command#env}), and provides the delivery mechanism
- * that secrets (a <code>secrets.env</code> alongside this file) will reuse. See
- * <code>plans/JOB_ENV_FILE_PLAN.md</code>.
+ * that secrets use too (a <code>secrets.env</code> alongside this file: see {@link JobSecrets}).
+ * See <code>plans/JOB_ENV_FILE_PLAN.md</code> and <code>plans/SECRETS_PLAN.md</code>.
  * <p>
  * How it is delivered: each supporting executor already writes the user's command into a
  * script it generates (<code>cmd.sh</code> etc.). The executor writes <code>job.env</code> into
@@ -114,16 +114,26 @@ class JobEnvironment {
      * @throws PipelineError describing the first problem found
      */
     static void validate(String commandName, Map<String,String> env) {
+        validate(commandName, env, 'env configuration')
+    }
+
+    /**
+     * As {@link #validate(java.lang.String, java.util.Map)}, describing where the values came
+     * from in messages. Messages never include values, since they may be secret.
+     *
+     * @param source    eg: "env configuration", "secret my_token"
+     */
+    static void validate(String commandName, Map<String,String> env, String source) {
         env.each { String key, String value ->
             if(!VALID_NAME.matcher(key).matches())
                 throw new PipelineError(
-                    "Environment variable name '$key' configured for command $commandName is not valid. " +
+                    "Environment variable name '$key' from $source for command $commandName is not valid. " +
                     "Names may contain only letters, digits and underscores, and may not start with a digit.")
 
             if(value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\0') >= 0)
                 throw new PipelineError(
-                    "The value of environment variable $key configured for command $commandName contains a " +
-                    "line break or NUL character. Multi-line values are not supported in env configuration.")
+                    "The value of environment variable $key from $source for command $commandName contains a " +
+                    "line break or NUL character. Multi-line values are not supported.")
         }
     }
 
@@ -184,11 +194,22 @@ class JobEnvironment {
      *                  should end by exiting.
      */
     static String loader(String path, String onMissing) {
+        return loader(path, onMissing, 'environment file for this command is missing:')
+    }
+
+    /**
+     * As {@link #loader(java.lang.String, java.lang.String)}, with the message printed if the
+     * file is missing.
+     *
+     * @param missingMessage    message printed (followed by the path) if the file is missing.
+     *                          Must not contain double quotes, backslashes, $ or backticks.
+     */
+    static String loader(String path, String onMissing, String missingMessage) {
         // Note: the path only ever appears single-quoted, so no character in it is interpreted
         String q = shellQuote(path)
         String v = LOADER_VAR
         return """\
-            [ -f $q ] || { echo "Bpipe: environment file for this command is missing:" $q >&2; $onMissing; }
+            [ -f $q ] || { echo "Bpipe: $missingMessage" $q >&2; $onMissing; }
             while IFS= read -r $v || [ -n "\$$v" ]; do
               case "\$$v" in
                 '#'*|'') ;;
@@ -200,19 +221,42 @@ class JobEnvironment {
     }
 
     /**
-     * Convenience for executors: if the command has an environment, write the env file into
-     * <code>dir</code> and return <code>script</code> with the loader prepended; otherwise
-     * return <code>script</code> unchanged.
+     * Convenience for executors: write the command's environment files into <code>dir</code>
+     * and return <code>script</code> with their loaders prepended (see {@link #loaders}), or
+     * <code>script</code> unchanged if there is nothing to load.
      *
      * @param dir       job directory to write the env file to
-     * @param command   the command (its {@link Command#env} is used)
+     * @param command   the command (its {@link Command#env} and {@link Command#secrets} are used)
      * @param script    text of the generated script that runs the user's command
      */
     static String scriptWithLoader(File dir, Command command, String script) {
+        return loaders(dir, command) + script
+    }
+
+    /**
+     * Write the files carrying the command's environment into <code>dir</code> and return the
+     * shell code that loads them, for executors that run commands from a script on a file
+     * system shared with Bpipe:
+     * <ol>
+     *   <li><code>job.env</code>, from {@link Command#env}</li>
+     *   <li><code>secrets.env</code>, if the command requires secrets (see {@link JobSecrets}).
+     *       This issues the secrets, and the loader deletes the file once it has been read.
+     *       It is loaded second, so a secret overrides an env setting with the same name.</li>
+     * </ol>
+     *
+     * @return  shell code ending in a newline, or an empty string if there is nothing to load
+     */
+    static String loaders(File dir, Command command) {
+        StringBuilder result = new StringBuilder()
         File envFile = write(dir, command)
-        if(envFile == null)
-            return script
-        return loader(envFile.absolutePath) + script
+        if(envFile != null)
+            result.append(loader(envFile.absolutePath))
+
+        File secretsFile = JobSecrets.write(dir, command)
+        if(secretsFile != null)
+            result.append(JobSecrets.loader(secretsFile.absolutePath))
+
+        return result.toString()
     }
 
     /**
