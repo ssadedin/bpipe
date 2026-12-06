@@ -135,3 +135,22 @@ by setting the `instanceRetryAttempts` property in the cloud executor configurat
 and you can modify the interval of retries with the `instanceRetryInterval` property.
 
 
+
+## Robustness to Network Interruptions
+
+While a command runs, Bpipe checks on it every few seconds over SSH. If one of these checks
+can't reach the instance (SSH connection or I/O error, or a check timing out), Bpipe assumes
+the command is still running and keeps trying. It only treats the command as failed after
+the instance has been unreachable for 10 minutes without a break. It then queries EC2 for the
+instance's state and includes that in the error, so you can tell a terminated instance apart
+from a network problem. While this is happening, `bpipe status` shows how long the instance
+has been unreachable.
+
+To change the 10 minute grace period, set `sshProbeGraceMinutes` in the executor configuration:
+
+```groovy
+executor="AWSEC2"
+sshProbeGraceMinutes=20
+```
+
+The same setting applies to the `ssh` executor.
