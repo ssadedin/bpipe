@@ -96,7 +96,7 @@ Environment variables can be set for commands using an `env` block. This can be 
 the specific commands section:
 
 ```groovy
-command {
+commands {
     vep {
         env {
             PERL5LIB="/home/perl/lib"
@@ -104,6 +104,30 @@ command {
     }
 }
 ```
+
+Note that an `env` block for a specific command or stage replaces the global `env` block rather
+than adding to it.
+
+Bpipe does not add these variables to the text of your command. Instead it writes them to a
+file, `job.env`, in the command's directory under `.bpipe/commandtmp/<command id>/`, and the
+script Bpipe generates to run your command loads that file first. This means:
+
+* the variables are set in the same shell as your command, including inside a container
+  if one is configured
+* they do not appear in `commandlog.txt` or in the command shown by `bpipe query`
+* `job.env` remains afterwards as a record of the environment the command received
+
+Values are used literally: quotes are kept as part of the value and `$` references are not
+expanded (in the example above, `PERL5LIB` is set to exactly `/home/perl/lib`). Variable names
+may contain only letters, digits and underscores, and values cannot contain line breaks;
+Bpipe stops with an error if either rule is broken. The file uses the same format as Docker's
+`--env-file` option: one `NAME=value` per line.
+
+Pooled executors do not yet support `job.env`. For those, Bpipe still adds the variables to the
+start of the command.
+
+Do not use `env` for passwords, tokens or other sensitive values, since they are recorded in
+`job.env` and in Bpipe's saved command records. Use [secrets](Secrets.md) instead.
 
 
 ### Per-Environment Settings

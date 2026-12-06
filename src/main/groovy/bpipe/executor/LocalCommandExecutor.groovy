@@ -94,39 +94,46 @@ class LocalCommandExecutor implements CommandExecutor, ForwardHost {
       String cmd = command.command
       
       
+      // Prepare the job directory and command script before starting the runner thread, so
+      // that errors (eg: a secret that cannot be issued) fail the command here. An exception
+      // in the runner thread would never be reported, and start() would wait forever for
+      // the process to appear.
+
+      // Special case for Windows / Cygwin
+      // On Windows Java detects spaces in arguments and if it finds them
+      // wraps the whole argument in double quotes.  However it doesn't 
+      // escape quotes embedded in the argument body, so it actually 
+      // creates invalid arguments
+      if(Utils.isWindows()) {
+          // See java.lang.ProcessImpl for this test. It is not really correct
+          // but it is important for it to be the same as what is in the Java src
+          String origCmd = cmd
+          if(cmd.indexOf(' ') >=0 || cmd.indexOf('\t') >=0) {
+              cmd = cmd.replaceAll(/"/, /\\"/)
+          }
+          log.info "Converted $origCmd to $cmd to account for broken Java argument escaping"
+      }
+      
+      // Create the job directory
+      this.id = command.id.toInteger()
+      this.jobDir = ".bpipe/commandtmp/$id"
+      new File(jobDir).mkdirs()
+      
+      File cmdScript = new File(jobDir, CMD_FILENAME)
+      if(cmd != null) {
+          log.info "No preallocated command executor: running command $id directly"
+          // Environment configured for the command arrives via job.env (and secrets via
+          // secrets.env), loaded by the script
+          cmdScript.text = JobEnvironment.scriptWithLoader(new File(jobDir), command, cmd)
+      }
+      else {
+          log.info "Local command executor is preallocated: will wait for command"
+          command.commandListener =  { Command e ->
+              log.info "Local pooled command executor now executing: " + e.command
+          }
+      }
+      
       Closure executeClosure = {
-          
-          // Special case for Windows / Cygwin
-          // On Windows Java detects spaces in arguments and if it finds them
-          // wraps the whole argument in double quotes.  However it doesn't 
-          // escape quotes embedded in the argument body, so it actually 
-          // creates invalid arguments
-          if(Utils.isWindows()) {
-              // See java.lang.ProcessImpl for this test. It is not really correct
-              // but it is important for it to be the same as what is in the Java src
-              String origCmd = cmd
-              if(cmd.indexOf(' ') >=0 || cmd.indexOf('\t') >=0) {
-                  cmd = cmd.replaceAll(/"/, /\\"/)
-              }
-              log.info "Converted $origCmd to $cmd to account for broken Java argument escaping"
-          }
-          
-          // Create the job directory
-          this.id = command.id.toInteger()
-          this.jobDir = ".bpipe/commandtmp/$id"
-          new File(jobDir).mkdirs()
-          
-          File cmdScript = new File(jobDir, CMD_FILENAME)
-          if(cmd != null) {
-              log.info "No preallocated command executor: running command $id directly"
-              cmdScript.text = cmd
-          }
-          else {
-              log.info "Local command executor is preallocated: will wait for command"
-              command.commandListener =  { Command e ->
-                  log.info "Local pooled command executor now executing: " + e.command
-              }
-          }
           
           Map props = cfg + [
             config : cfg,

@@ -68,6 +68,7 @@ nav:
   - Real Pipeline Tutorial: Tutorials/RealPipelineTutorial.md
 - Guides:
   - Configuration Support: Guides/Configuration.md
+  - Secrets: Guides/Secrets.md
   - Variables: Guides/Variables.md
   - Parallel Tasks: Guides/ParallelTasks.md
   - Branch Variables: Guides/BranchVariables.md

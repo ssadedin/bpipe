@@ -332,6 +332,8 @@ class Config {
     public static void reloadUserConfig() {
         log.info "Reloading user configuration files for dev mode"
         readUserConfig()
+        // Secrets are defined in configuration, so pick up any changes to them
+        bpipe.secrets.SecretManager.instance = null
         log.info "User configuration reloaded successfully"
     }
 

@@ -131,7 +131,8 @@ class SgeCommandExecutor implements CommandExecutor, ForwardHost {
         startCmd << "$jobDir/$CommandTemplate.CMD_SCRIPT_FILENAME".toString()
     
         def cmdScript = new File(jobDir, CMD_FILENAME)
-        cmdScript.text = cmd
+        // Environment configured for the command arrives via job.env, loaded by the script
+        cmdScript.text = JobEnvironment.scriptWithLoader(jobDirFile, command, cmd)
     
         // This is providing backwards compatibility for the original format
         // of the procs parameter supported in the form "orte 1"

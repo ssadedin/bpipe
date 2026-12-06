@@ -131,16 +131,37 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
         List<String> shell = command.shell ?: ['bash']
 
         File cmdFile = new File(jobDir, "cmd.sh")
-        String cmdText = 
+
+        // Environment configured for the command: written to job.env on the remote host
+        // (and locally, as a record) and loaded at the start of the command's shell.
+        // Secrets likewise go to secrets.env, but are only ever in the private launch script
+        // (see JobSecrets), never in cmd.sh or the log.
+        File remoteJobDir = new File(exitFile).absoluteFile.parentFile
+        String remoteEnvFile = new File(remoteJobDir, JobEnvironment.FILE_NAME).path
+        String remoteSecretsFile = new File(remoteJobDir, JobSecrets.FILE_NAME).path
+        String onMissing = "echo 1 > ${JobEnvironment.shellQuote(exitFile)}; exit 1"
+        JobEnvironment.write(jobDir, command)
+        String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
+        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile, onMissing) : ''
+        String secretsWriter = JobSecrets.remoteWriter(command, remoteSecretsFile)
+        String secretsLoader = secretsWriter ? JobSecrets.loader(remoteSecretsFile, onMissing) : ''
+
+        String cmdHead = 
         """
-            mkdir -p ${new File(exitFile).absoluteFile.parentFile.path}
+            mkdir -p ${remoteJobDir.path}
 
             cd $commandWorkDir || { echo "Unable to change to expected working directory: $commandWorkDir > /dev/stderr"; exit 1; }
 
             echo \$\$ | tee ${getPipelineTmpDir()}/$command.id
+        """.stripIndent() +
+            envWriter
 
+        String cmdTail =
+        """
             nohup ${shell.join(' ')} <<'BPIPEEOF' > ${remoteOutputPath} 2> ${remoteErrorPath} &
         """.stripIndent() +
+            envLoader +
+            secretsLoader +
             command.command.stripIndent() +
         """
             echo \$? > ${exitFile}
@@ -148,6 +169,8 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
             BPIPEEOF
         """.stripIndent()
         
+        String cmdText = cmdHead + cmdTail
+
         // sudo mkdir -p $commandWorkDir && sudo chown \$USER $commandWorkDir
         
         cmdFile.text = cmdText
@@ -160,13 +183,20 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
         
         log.info "Launching command saved in $cmdFile using: " + sshCommand.join(' ')
         
-        ExecutedProcess proc = Utils.executeCommand([:], sshCommand) {
-            redirectInput(cmdFile)
+        File launchFile = secretsWriter ? JobSecrets.launchScript(jobDir, cmdHead + secretsWriter + cmdTail) : cmdFile
+        try {
+            ExecutedProcess proc = Utils.executeCommand([:], sshCommand) {
+                redirectInput(launchFile)
+            }
+
+            log.info "Prcess launched, waiting for process id"
+
+            waitForProcessIdInOutput(proc)
         }
-        
-        log.info "Prcess launched, waiting for process id"
-        
-        waitForProcessIdInOutput(proc)
+        finally {
+            if(launchFile != cmdFile)
+                JobSecrets.deleteQuietly(launchFile)
+        }
        
         this.reconnect(outputLog, errorLog)        
     }

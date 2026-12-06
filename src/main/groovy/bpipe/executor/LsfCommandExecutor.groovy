@@ -114,16 +114,24 @@ class LsfCommandExecutor implements CommandExecutor {
             }
         }
 
+        // Environment configured for the command arrives via job.env (and secrets via
+        // secrets.env), loaded inside the subshell that runs the command. The loader is
+        // multi-line and unindented, so it is substituted after stripIndent() rather than
+        // inside the template (where it would defeat the indent stripping and leave the #!
+        // line indented).
+        String envLoader = JobEnvironment.loaders(new File(jobDir), command)
+
         def cmdWrapperScript = new File(jobDir, CMD_SCRIPT_FILENAME)
         cmdWrapperScript.text =  
             """\
             $lsf_shell
-            (${cmd}) > $jobDir/$CMD_OUT_FILENAME
+            (__BPIPE_ENV_LOADER__${cmd}) > $jobDir/$CMD_OUT_FILENAME
             result=\$?
             echo -n \$result > $jobDir/$CMD_EXIT_FILENAME
             exit \$result
             """
             .stripIndent()
+            .replaceFirst('__BPIPE_ENV_LOADER__', java.util.regex.Matcher.quoteReplacement(envLoader ? '\n' + envLoader : ''))
             
         // Allow user to override (or eliminate) the -cwd option. This sets the current
         // working directory, but is apparently not supported on OpenLava, 
