@@ -2318,6 +2318,8 @@ class PipelineContext {
                         println((key.take(11).padRight(12)) + ": " + configObject[key.toLowerCase()])
                 }
 
+                printDevEnvironmentAndSecrets(configObject)
+
                 printUnresolvedInputsInfo()
 
                 println "\n${ansi().fgBlue()}Waiting for changes or <enter> to continue ....${ansi().fgDefault()}\n"
@@ -4147,6 +4149,42 @@ class PipelineContext {
         this.@input = rawInput
     }
     
+    /**
+     * Show, in the dev mode display of a command, the names of the environment variables and
+     * secrets the command would receive (as test mode does, see
+     * ThrottledDelegatingCommandExecutor.triggerBreak). Dev mode breaks before the command
+     * processors run, so they are resolved here from the command's configuration in the same
+     * way as by EnvironmentVariableSetter and SecretsResolver.
+     * <p>
+     * Names only: values may be long or sensitive, and nothing is issued. The purpose is
+     * troubleshooting secrets that don't arrive, so a configuration error is shown rather than
+     * thrown, and if any secrets are defined but this command receives none, that is shown too
+     * (eg: a <code>secrets</code> setting placed under the wrong stage or command name).
+     */
+    void printDevEnvironmentAndSecrets(Map configObject) {
+        try {
+            Map<String,String> env = bpipe.executor.JobEnvironment.fromConfig(stageName, configObject?.get('env'))
+            if(env)
+                println "Env".padRight(12) + ": " + env.keySet().join(', ')
+        }
+        catch(Exception e) {
+            println "Env".padRight(12) + ": ${ansi().fgRed()}${e.message}${ansi().fgDefault()}"
+        }
+
+        try {
+            bpipe.secrets.SecretManager secrets = bpipe.secrets.SecretManager.instance
+            List<String> names = secrets.resolveNames(stageName, configObject?.get('secrets'))
+            if(names)
+                println "Secrets".padRight(12) + ": " + names.join(', ')
+            else
+            if(secrets.names)
+                println "Secrets".padRight(12) + ": ${ansi().fgYellow()}none (defined in bpipe.config: ${secrets.names.join(', ')})${ansi().fgDefault()}"
+        }
+        catch(Exception e) {
+            println "Secrets".padRight(12) + ": ${ansi().fgRed()}${e.message}${ansi().fgDefault()}"
+        }
+    }
+
     void printDevContextInfo() {
 
         println "\n${ansi().bold()} ====> ${new Date()} Dev Mode : " + stageName + ansi().boldOff() + "\n"

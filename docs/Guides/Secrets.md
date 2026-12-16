@@ -85,6 +85,7 @@ it also receives `AWS_REGION` and `AWS_DEFAULT_REGION`.
 |---|---|
 | `role_arn` | The IAM role the command should act as. Recommended: create a role with only the permissions the command needs. Without it, the command gets temporary credentials with the same permissions as your own IAM user (this needs your own credentials to be long-term IAM user keys). |
 | `profile` | The AWS profile (from `~/.aws/config` and `~/.aws/credentials`) whose credentials Bpipe uses to create the temporary credentials. If not set, Bpipe uses the standard AWS sources: `AWS_*` environment variables, the default profile, SSO, or the instance or container role. |
+| `access_key`, `access_secret` | Long-term IAM user keys for Bpipe to create the temporary credentials with, instead of `profile` or the standard AWS sources. Either can be a URL to fetch the value from, as for the AWSEC2 executor, eg: `access_key = new URL('https://keys.example.org/access_key/prod')`. If `~/.netrc` has an entry for the URL's host, Bpipe uses it to log in. The values are fetched again each time credentials are created, so keys that are rotated on the server are picked up. Also accepted as `accessKey` and `accessSecret`. |
 | `region` | Region for STS, and to set for the command. |
 | `external_id` | External ID required by the role's trust policy, if any. Needs `role_arn`. |
 | `session_policy` | A JSON policy to restrict the credentials further than the role allows. Needs `role_arn`. |
@@ -121,8 +122,11 @@ set with `env`, with some extra protection:
   container.
 * Bpipe also deletes the file when the command finishes, in case the job never started.
 * The values are never added to the command text, so they do not appear in `commandlog.txt`,
-  `bpipe query`, the saved command records or reports. In test mode (`bpipe test`) Bpipe lists
-  the names of the secrets a command would receive, without reading their values.
+  `bpipe query`, the saved command records or reports. In test mode (`bpipe test`) and dev mode
+  (`bpipe dev`) Bpipe lists the names of the secrets a command would receive, without reading their
+  values. If a command in dev mode receives no secrets but some are defined, dev mode says so and
+  lists the defined ones, which helps when a `secrets` setting is under the wrong stage or command
+  name.
 * Secrets are loaded after `env` settings, so a secret replaces an `env` setting with the same
   name.
 
