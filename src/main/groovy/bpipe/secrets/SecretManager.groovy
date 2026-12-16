@@ -247,7 +247,9 @@ class SecretManager {
     Map<String,SecretLease> issue(Command command) {
         Map<String,SecretLease> result = new LinkedHashMap<String,SecretLease>()
         for(String name in command.secrets) {
-            result[name] = get(name).acquire(requiredMs(name, command.processedConfig))
+            SecretLease lease = get(name).acquire(requiredMs(name, command.processedConfig))
+            log.info "Command ${command.id} (${command.name}) receives secret $name: $lease"
+            result[name] = lease
         }
         return result
     }

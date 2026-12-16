@@ -30,6 +30,18 @@ filesystems {
 }
 ```
 
+Instead of putting your keys in the file, `accessKey` and `accessSecret` can be URLs that Bpipe
+fetches the values from each time it connects to EC2, for example from a service that rotates keys:
+
+```
+accessKey = new URL('https://keys.example.org/access_key/prod')
+accessSecret = new URL('https://keys.example.org/secret_access_key/prod')
+```
+
+If your `~/.netrc` file has an entry for the URL's host, Bpipe uses it to log in. S3 storage
+(`storage='S3'`) uses the same settings, and fetches the values again each time it mounts the
+bucket on an instance.
+
 ## Storage Management
 
 Bpipe offers two options for provisioning access to input and output files to EC2

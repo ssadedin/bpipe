@@ -33,6 +33,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 import bpipe.PipelineError
+import bpipe.Utils
 import bpipe.executor.CommandExecutor
 import groovy.transform.CompileStatic
 import groovy.transform.ToString
@@ -58,9 +59,17 @@ class S3StorageLayer extends StorageLayer {
     
     String workDirectory = "work"
     
-    transient String accessKey 
-    
-    transient String accessSecret
+    /**
+     * The access key as configured: a String, or a URL that the value is retrieved from
+     * (as for the AWSEC2 executor, eg: <code>accessKey = new URL('https://...')</code>).
+     * Use {@link #resolveCredential} to get the value.
+     */
+    transient Object accessKey
+
+    /**
+     * The secret access key as configured: a String or a URL (see {@link #accessKey})
+     */
+    transient Object accessSecret
     
     private transient FileSystem fileSystem
 
@@ -76,8 +85,8 @@ class S3StorageLayer extends StorageLayer {
             throw new PipelineError("S3 file system requires provision of accessKey and accessSecret in bpipe.config")
         
         Map<String,?> env = [:]
-        env[ACCESS_KEY] = accessKey
-        env[SECRET_KEY] = accessSecret
+        env[ACCESS_KEY] = resolveCredential('accessKey', accessKey)
+        env[SECRET_KEY] = resolveCredential('accessSecret', accessSecret)
 
         this.fileSystem = FileSystems.newFileSystem(new URI("s3:///"), env, Thread.currentThread().getContextClassLoader());
     }
@@ -90,6 +99,11 @@ class S3StorageLayer extends StorageLayer {
 
     @Override
     public String getMountCommand(CommandExecutor executor) {
+
+        // Resolved for every mount (ie: each instance) so that keys rotated by a key server are followed
+        String accessKey = resolveCredential('accessKey', this.accessKey)
+        String accessSecret = resolveCredential('accessSecret', this.accessSecret)
+
         """
             mkdir -p ~/.aws
 
@@ -105,5 +119,23 @@ class S3StorageLayer extends StorageLayer {
 
            (findmnt --source s3fs --target work > /dev/null) || s3fs $bucket $workDirectory
         """
+    }
+
+    /**
+     * The value of a credential setting, retrieving it if it is a URL
+     */
+    String resolveCredential(String setting, Object value) {
+        if(value == null)
+            throw new PipelineError("S3 file system requires provision of accessKey and accessSecret in bpipe.config")
+        String result
+        try {
+            result = Utils.resolvePossibleAuthenticatedURL(value)?.trim()
+        }
+        catch(Exception e) {
+            throw new PipelineError("Unable to retrieve $setting for S3 file system $name from $value: ${e.message}")
+        }
+        if(!result)
+            throw new PipelineError("The $setting for S3 file system $name is empty" + (value instanceof URL ? " (retrieved from $value)" : ''))
+        return result
     }
 }

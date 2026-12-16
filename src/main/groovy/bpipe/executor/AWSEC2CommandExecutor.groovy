@@ -337,9 +337,11 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         this.keypair = config.keypair
         this.user = config.user
              
+        // accessKey / accessSecret may be URL objects (eg: accessKey = new URL('https://...')),
+        // in which case the values are retrieved from the URL each time a client is created
         AWSCredentials credentials = new BasicAWSCredentials(
-            (String)config.accessKey,
-            (String)config.accessSecret
+            Utils.resolvePossibleAuthenticatedURL(config.accessKey)?.trim(),
+            Utils.resolvePossibleAuthenticatedURL(config.accessSecret)?.trim()
         );
         
         ec2 = AmazonEC2ClientBuilder

@@ -1297,9 +1297,65 @@ class Utils {
     static Map sanitizeForSerialization(Object obj) {
        obj.clone()
           .collect {(it.value instanceof PipelineStage) ? ["stage",it.value.toProperties()] : it}
-          .collectEntries() 
+          .collectEntries()
     }
-    
+
+    /**
+     * Timeout for connecting to and reading from a URL that a configuration value is
+     * retrieved from (see {@link #resolvePossibleAuthenticatedURL})
+     */
+    static int CONFIG_URL_TIMEOUT_MS = 30000
+
+    /**
+     * Resolve a configuration value that may be given either directly as a String or as a
+     * URL object (eg: <code>accessKey = new URL('https://keys.example.org/access_key')</code>),
+     * in which case the value is the body of the response to a GET request to the URL. If an
+     * entry in <code>~/.netrc</code> matches the URL's host, it is used to authenticate the
+     * request with Basic auth.
+     * <p>
+     * The value is typically a credential, so unlike {@link #connectAndSend} the response body is
+     * never logged, and the request times out (after {@link #CONFIG_URL_TIMEOUT_MS}) rather than
+     * hanging the pipeline if the server does not respond.
+     *
+     * @param stringOrURL   a String (or other CharSequence, eg: GString) or URL. Anything else is
+     *                      an error; null is returned as null
+     * @return  the value, untrimmed
+     */
+    @CompileStatic
+    static String resolvePossibleAuthenticatedURL(Object stringOrURL) {
+        if(stringOrURL == null)
+            return null
+
+        if(stringOrURL instanceof CharSequence)
+            return stringOrURL.toString()
+
+        if(!(stringOrURL instanceof URL))
+            throw new PipelineError("Expected value to be String or URL object but found ${stringOrURL.class.name}")
+
+        URL url = (URL)stringOrURL
+        Map headers = [:]
+        if(url.protocol in ['http','https'])
+            attemptNetRCAuthorization(url.toString(), headers)
+
+        URLConnection connection = url.openConnection()
+        connection.connectTimeout = CONFIG_URL_TIMEOUT_MS
+        connection.readTimeout = CONFIG_URL_TIMEOUT_MS
+        connection.useCaches = false
+        headers.each { Object k, Object v -> connection.setRequestProperty((String)k, (String)v) }
+
+        if(connection instanceof HttpURLConnection) {
+            HttpURLConnection http = (HttpURLConnection)connection
+            int code = http.responseCode
+            log.info "Retrieved configuration value from $url with response code $code"
+            if(code >= 400) {
+                // Error responses are not the value itself, but may still be sensitive: show only the start
+                String errorOutput = http.errorStream?.getText('UTF-8') ?: ''
+                throw new PipelineError("Retrieving value from $url failed with HTTP error $code: ${errorOutput.take(200)}")
+            }
+        }
+        return connection.inputStream.getText('UTF-8')
+    }
+
     @CompileStatic
     static String sendURL(Map<String,Object> params, String method, String baseURL, Map headers=[:], Map postParams=null) {
 		String paramString = params?.collect {
