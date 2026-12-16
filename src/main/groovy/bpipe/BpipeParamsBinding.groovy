@@ -80,7 +80,10 @@ class BpipeParamsBinding extends Binding {
         if( name in parameters ) {
             return
         }
-        
+
+        if(setStageLocalVariable(name, value))
+            return
+
         if(readOnly && this.variables.containsKey(name)) {
             
             Closure renderValue = { v -> v instanceof String ? "\"${v}\"" : v }
@@ -216,6 +219,42 @@ class BpipeParamsBinding extends Binding {
         }
     }
     
+    /**
+     * If the current thread is executing a pipeline stage that has a local variable called
+     * <code>name</code> (declared with <code>var</code>, or supplied via <code>using</code>),
+     * assign the value to that local variable instead of the global binding.
+     * <p>
+     * Stage bodies resolve properties OWNER_FIRST, and the owner is the pipeline script, so an
+     * unqualified assignment such as <code>sample_sex = ...</code> inside a stage always arrives
+     * here, even when <code>sample_sex</code> was declared with <code>var</code>. Without this
+     * redirection the first stage instance to assign created a global, which then shadowed the
+     * <code>var</code> default in every other parallel or subsequent instance of the stage (and
+     * any later assignment failed, as globals are read only once the pipeline is running).
+     * <p>
+     * Names that are not stage local are left alone, so (discouraged) global assignment from
+     * inside a stage behaves as before. Parameters (-p) are checked before this is called, so they
+     * remain a global override that assignment cannot change.
+     *
+     * @return true if the value was assigned to a stage local variable
+     */
+    @CompileStatic
+    private boolean setStageLocalVariable(String name, Object value) {
+        PipelineContext ctx = Pipeline.currentContext.get()
+        if(ctx == null || ctx.localVariables == null || !ctx.localVariables.containsKey(name))
+            return false
+
+        log.fine "Assigning stage local variable $name in stage $ctx.stageName"
+        ctx.localVariables[name] = value
+
+        // Values from 'using' are also visible through stageLocalVariables, which takes
+        // precedence on read (see getVariable), so keep that view consistent
+        Map<String,Object> stageLocals = stageLocalVariables.get()
+        if(stageLocals != null && stageLocals.containsKey(name))
+            stageLocals[name] = value
+
+        return true
+    }
+
     Object getVariable(String name) {
         if(stageLocalVariables.get()?.containsKey(name)) {
             return this.stageLocalVariables.get()[name]
