@@ -24,19 +24,24 @@
  */
 package bpipe.secrets
 
-import com.amazonaws.AmazonServiceException
-import com.amazonaws.SdkClientException
-import com.amazonaws.auth.AWSCredentials
-import com.amazonaws.auth.AWSCredentialsProvider
-import com.amazonaws.auth.BasicAWSCredentials
-import com.amazonaws.auth.DefaultAWSCredentialsProviderChain
-import com.amazonaws.auth.profile.ProfileCredentialsProvider
-import com.amazonaws.client.builder.AwsClientBuilder.EndpointConfiguration
-import com.amazonaws.services.securitytoken.AWSSecurityTokenService
-import com.amazonaws.services.securitytoken.AWSSecurityTokenServiceClientBuilder
-import com.amazonaws.services.securitytoken.model.AssumeRoleRequest
-import com.amazonaws.services.securitytoken.model.Credentials
-import com.amazonaws.services.securitytoken.model.GetSessionTokenRequest
+import java.time.Duration
+
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.AwsCredentials
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider
+import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider
+import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
+import software.amazon.awssdk.awscore.exception.AwsServiceException
+import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.core.exception.SdkServiceException
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.sts.StsClient
+import software.amazon.awssdk.services.sts.StsClientBuilder
+import software.amazon.awssdk.services.sts.model.AssumeRoleRequest
+import software.amazon.awssdk.services.sts.model.Credentials
+import software.amazon.awssdk.services.sts.model.GetSessionTokenRequest
 
 import bpipe.Config
 import bpipe.PipelineError
@@ -123,7 +128,7 @@ class AWSSecretProvider implements SecretProvider {
 
     long maxLifetimeMs
 
-    private AWSSecurityTokenService sts
+    private StsClient sts
 
     /**
      * Access key id of the source credentials the STS client last signed a request with,
@@ -182,31 +187,35 @@ class AWSSecretProvider implements SecretProvider {
         lastSourceAccessKeyId = null
         try {
             if(roleArn) {
-                AssumeRoleRequest request = new AssumeRoleRequest()
-                    .withRoleArn(roleArn)
-                    .withRoleSessionName(sessionName)
-                    .withDurationSeconds(durationSeconds)
+                AssumeRoleRequest.Builder reqBuilder = AssumeRoleRequest.builder()
+                    .roleArn(roleArn)
+                    .roleSessionName(sessionName)
+                    .durationSeconds(durationSeconds)
                 if(externalId)
-                    request.withExternalId(externalId)
+                    reqBuilder.externalId(externalId)
                 if(sessionPolicy)
-                    request.withPolicy(sessionPolicy)
+                    reqBuilder.policy(sessionPolicy)
+                AssumeRoleRequest request = reqBuilder.build()
                 log.info "Assuming role $roleArn for secret $name with duration ${durationSeconds}s"
                 credentials = assumeRole(request)
                 description = "role $roleArn, session $sessionName"
             }
             else {
                 log.info "Requesting session token for secret $name with duration ${durationSeconds}s"
-                credentials = getSessionToken(new GetSessionTokenRequest().withDurationSeconds(durationSeconds))
+                credentials = getSessionToken(GetSessionTokenRequest.builder().durationSeconds(durationSeconds).build())
                 description = "session token"
             }
         }
-        catch(AmazonServiceException e) {
+        catch(AwsServiceException e) {
+            AwsErrorDetails details = e.awsErrorDetails()
+            String errMessage = details?.errorMessage() ?: e.getMessage()
+            String errCode = details?.errorCode() ?: ''
             String hint = ''
-            if(e.errorMessage?.contains('DurationSeconds'))
+            if(errMessage?.contains('DurationSeconds'))
                 hint = " Set max_lifetime for the secret to at most the allowed duration" +
                        (roleArn ? ", or increase the role's maximum session duration." : ".")
             throw new PipelineError("AWS STS ${roleArn ? 'AssumeRole for ' + roleArn : 'GetSessionToken'} failed for secret $name: " +
-                                    "${e.errorMessage} (${e.errorCode}).$hint")
+                                    "$errMessage ($errCode).$hint")
         }
         catch(SdkClientException e) {
             throw new PipelineError("Unable to obtain AWS credentials to issue secret $name" +
@@ -214,10 +223,10 @@ class AWSSecretProvider implements SecretProvider {
         }
 
         Map<String,String> values = new LinkedHashMap<String,String>()
-        values.AWS_ACCESS_KEY_ID = credentials.accessKeyId
-        values.AWS_SECRET_ACCESS_KEY = credentials.secretAccessKey
-        values.AWS_SESSION_TOKEN = credentials.sessionToken
-        values.AWS_CREDENTIAL_EXPIRATION = credentials.expiration.toInstant().toString()
+        values.AWS_ACCESS_KEY_ID = credentials.accessKeyId()
+        values.AWS_SECRET_ACCESS_KEY = credentials.secretAccessKey()
+        values.AWS_SESSION_TOKEN = credentials.sessionToken()
+        values.AWS_CREDENTIAL_EXPIRATION = credentials.expiration().toString()
         if(region) {
             values.AWS_REGION = region
             values.AWS_DEFAULT_REGION = region
@@ -227,38 +236,36 @@ class AWSSecretProvider implements SecretProvider {
         // source one identifies which long-term key it was minted from (eg: to trace a rotated key).
         // Both go in the description, so they are also logged each time a job reuses the lease.
         String sourceKeyId = lastSourceAccessKeyId ?: 'unknown'
-        log.info "Minted AWS credentials for secret $name: access key ${credentials.accessKeyId} from source access key $sourceKeyId ($description), expiring ${values.AWS_CREDENTIAL_EXPIRATION}"
-        return new SecretLease(values, credentials.expiration.time, "$description, access key ${credentials.accessKeyId}, source access key $sourceKeyId")
+        log.info "Minted AWS credentials for secret $name: access key ${credentials.accessKeyId()} from source access key $sourceKeyId ($description), expiring ${values.AWS_CREDENTIAL_EXPIRATION}"
+        return new SecretLease(values, credentials.expiration().toEpochMilli(), "$description, access key ${credentials.accessKeyId()}, source access key $sourceKeyId")
     }
 
     /**
      * Call STS AssumeRole (overridden in tests)
      */
     protected Credentials assumeRole(AssumeRoleRequest request) {
-        return getSts().assumeRole(request).credentials
+        return getSts().assumeRole(request).credentials()
     }
 
     /**
      * Call STS GetSessionToken (overridden in tests)
      */
     protected Credentials getSessionToken(GetSessionTokenRequest request) {
-        return getSts().getSessionToken(request).credentials
+        return getSts().getSessionToken(request).credentials()
     }
 
-    private synchronized AWSSecurityTokenService getSts() {
+    private synchronized StsClient getSts() {
         if(sts != null)
             return sts
 
-        AWSCredentialsProvider source = new RecordingCredentialsProvider(getSourceCredentialsProvider())
+        AwsCredentialsProvider source = new RecordingCredentialsProvider(getSourceCredentialsProvider())
 
         // STS needs a region to sign requests: us-east-1 uses the global endpoint
         String stsRegion = region ?: System.getenv('AWS_REGION') ?: System.getenv('AWS_DEFAULT_REGION') ?: 'us-east-1'
 
-        AWSSecurityTokenServiceClientBuilder builder = AWSSecurityTokenServiceClientBuilder.standard().withCredentials(source)
+        StsClientBuilder builder = StsClient.builder().credentialsProvider(source).region(Region.of(stsRegion))
         if(endpoint)
-            builder.withEndpointConfiguration(new EndpointConfiguration(endpoint, stsRegion))
-        else
-            builder.withRegion(stsRegion)
+            builder.endpointOverride(URI.create(endpoint))
 
         sts = builder.build()
         return sts
@@ -267,36 +274,31 @@ class AWSSecretProvider implements SecretProvider {
     /**
      * The credentials used to call STS
      */
-    protected AWSCredentialsProvider getSourceCredentialsProvider() {
+    protected AwsCredentialsProvider getSourceCredentialsProvider() {
         if(accessKey != null)
             return new ConfiguredCredentialsProvider()
         if(profile)
-            return new ProfileCredentialsProvider(profile)
-        return DefaultAWSCredentialsProviderChain.getInstance()
+            return ProfileCredentialsProvider.create(profile)
+        return DefaultCredentialsProvider.create()
     }
 
     /**
      * Passes through the source credentials, recording the access key id that the STS client
      * signs with in {@link #lastSourceAccessKeyId}
      */
-    class RecordingCredentialsProvider implements AWSCredentialsProvider {
+    class RecordingCredentialsProvider implements AwsCredentialsProvider {
 
-        final AWSCredentialsProvider delegate
+        final AwsCredentialsProvider delegate
 
-        RecordingCredentialsProvider(AWSCredentialsProvider delegate) {
+        RecordingCredentialsProvider(AwsCredentialsProvider delegate) {
             this.delegate = delegate
         }
 
         @Override
-        AWSCredentials getCredentials() {
-            AWSCredentials credentials = delegate.getCredentials()
-            lastSourceAccessKeyId = credentials?.AWSAccessKeyId
+        AwsCredentials resolveCredentials() {
+            AwsCredentials credentials = delegate.resolveCredentials()
+            lastSourceAccessKeyId = credentials.accessKeyId()
             return credentials
-        }
-
-        @Override
-        void refresh() {
-            delegate.refresh()
         }
     }
 
@@ -305,15 +307,11 @@ class AWSSecretProvider implements SecretProvider {
      * URL values each time they are requested (the STS client asks once per request, ie: once
      * per issued lease), so that keys rotated by the server are picked up.
      */
-    class ConfiguredCredentialsProvider implements AWSCredentialsProvider {
+    class ConfiguredCredentialsProvider implements AwsCredentialsProvider {
 
         @Override
-        AWSCredentials getCredentials() {
-            return new BasicAWSCredentials(resolve('access_key', accessKey), resolve('access_secret', accessSecret))
-        }
-
-        @Override
-        void refresh() {
+        AwsCredentials resolveCredentials() {
+            return AwsBasicCredentials.create(resolve('access_key', accessKey), resolve('access_secret', accessSecret))
         }
 
         private String resolve(String setting, Object value) {
@@ -323,10 +321,10 @@ class AWSSecretProvider implements SecretProvider {
             }
             catch(Exception e) {
                 // Reported by issue() as being unable to obtain the source credentials
-                throw new SdkClientException("failed to retrieve $setting from $value: ${e.message}", e)
+                throw SdkClientException.builder().message("failed to retrieve $setting from $value: ${e.message}").build()
             }
             if(!result)
-                throw new SdkClientException("$setting is empty" + (value instanceof URL ? " (retrieved from $value)" : ''))
+                throw SdkClientException.builder().message("$setting is empty" + (value instanceof URL ? " (retrieved from $value)" : '')).build()
             return result
         }
     }
