@@ -11,11 +11,11 @@ import groovy.json.JsonOutput
 import groovy.text.Template
 
 import java.util.Map
-import jakarta.jms.Connection
-import jakarta.jms.MessageProducer
-import jakarta.jms.Session
-import jakarta.jms.Queue
-import jakarta.jms.TextMessage
+import javax.jms.Connection
+import javax.jms.MessageProducer
+import javax.jms.Session
+import javax.jms.Queue
+import javax.jms.TextMessage
 
 @Log
 abstract class JMSNotificationChannel implements NotificationChannel {
