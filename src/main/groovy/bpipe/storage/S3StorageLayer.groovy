@@ -24,8 +24,7 @@
  */
  package bpipe.storage
 
-import com.upplication.s3fs.AmazonS3Factory
-import static com.upplication.s3fs.AmazonS3Factory.*
+import static software.amazon.nio.spi.s3.config.S3NioSpiConfiguration.*
 
 import java.nio.file.FileSystem
 import java.nio.file.FileSystems
@@ -74,7 +73,12 @@ class S3StorageLayer extends StorageLayer {
     private transient FileSystem fileSystem
 
     /*
-     * Initialises the file system for S3 java nio provider
+     * Initialises the file system for the AWS S3 java nio provider
+     * (software.amazon.nio.s3:aws-java-nio-spi-for-s3).
+     * <p>
+     * The bucket is set via the URI authority (s3://&lt;bucket&gt;/) because, unlike the
+     * s3fs provider it replaces, the AWS provider scopes each FileSystem to a single
+     * bucket rather than reading the bucket from the first path segment.
      */
     private void init() {
         
@@ -85,16 +89,18 @@ class S3StorageLayer extends StorageLayer {
             throw new PipelineError("S3 file system requires provision of accessKey and accessSecret in bpipe.config")
         
         Map<String,?> env = [:]
-        env[ACCESS_KEY] = resolveCredential('accessKey', accessKey)
-        env[SECRET_KEY] = resolveCredential('accessSecret', accessSecret)
+        env[AWS_ACCESS_KEY_PROPERTY] = resolveCredential('accessKey', accessKey)
+        env[AWS_SECRET_ACCESS_KEY_PROPERTY] = resolveCredential('accessSecret', accessSecret)
+        if(region)
+            env[AWS_REGION_PROPERTY] = region
 
-        this.fileSystem = FileSystems.newFileSystem(new URI("s3:///"), env, Thread.currentThread().getContextClassLoader());
+        this.fileSystem = FileSystems.newFileSystem(new URI("s3://$bucket/"), env, Thread.currentThread().getContextClassLoader());
     }
 
     @Override
     public Path toPath(String path) {
         init()
-        fileSystem.getPath("/$bucket/" + path)
+        fileSystem.getPath("/" + path)
     }
 
     @Override

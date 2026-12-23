@@ -8,20 +8,22 @@ import groovy.json.JsonSlurper
 import groovy.text.Template
 
 import java.util.Map
-import javax.jms.Connection
-import javax.jms.MessageProducer
-import javax.jms.Session
-import javax.jms.Queue
-import javax.jms.TextMessage
+import jakarta.jms.Connection
+import jakarta.jms.MessageProducer
+import jakarta.jms.Session
+import jakarta.jms.Queue
+import jakarta.jms.TextMessage
 
 import com.amazon.sqs.javamessaging.ProviderConfiguration
 import com.amazon.sqs.javamessaging.SQSConnection
 import com.amazon.sqs.javamessaging.SQSConnectionFactory
-import com.amazonaws.auth.AWSCredentials
-import com.amazonaws.auth.AWSStaticCredentialsProvider
-import com.amazonaws.auth.BasicAWSCredentials
-import com.amazonaws.auth.BasicSessionCredentials
-import com.amazonaws.services.sqs.AmazonSQSClientBuilder
+
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials
+import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.sqs.SqsClient
 
 @Log
 class AWSSQSNotificationChannel extends JMSNotificationChannel {
@@ -51,24 +53,23 @@ class AWSSQSNotificationChannel extends JMSNotificationChannel {
 
     static Connection createSQSConnection(Map config) {
         
-        AWSCredentials credentials
+        AwsCredentialsProvider credentialsProvider
         
         if(config.containsKey('accessKey')) {
             String accessKey = (String)config.accessKey
             if(accessKey == 'auto') {
                 log.info("Using default AWS credentials provider chain for auto credentials")
-                def credsProvider = new com.amazonaws.auth.DefaultAWSCredentialsProviderChain()
-                credentials = credsProvider.getCredentials()
+                credentialsProvider = DefaultCredentialsProvider.create()
             }
             else {
-                credentials = new BasicAWSCredentials(accessKey, (String)config.accessSecret);
+                credentialsProvider = bpipe.aws.AwsCredentialSupport.staticCredentials(accessKey, (String)config.accessSecret)
             }
         }
         else 
         if(config.containsKey('profile')) {
             Map keyInfo = bpipe.executor.AWSCredentials.theInstance.keys[config.profile]
             if(keyInfo) {
-                credentials = new BasicAWSCredentials(keyInfo.access_key_id, keyInfo.secret_access_key);
+                credentialsProvider = bpipe.aws.AwsCredentialSupport.staticCredentials(keyInfo.access_key_id, keyInfo.secret_access_key)
             }
             else 
              throw new IllegalStateException("Profile $config.profile for SQS connection could not be found in your AWS credentials file")
@@ -77,32 +78,35 @@ class AWSSQSNotificationChannel extends JMSNotificationChannel {
         if(System.getenv('AWS_SECRET_ACCESS_KEY')) {
             
             if(System.getenv('AWS_SESSION_TOKEN')) {
-                credentials = new BasicSessionCredentials(
+                AwsSessionCredentials sessionCredentials = AwsSessionCredentials.create(
                     System.getenv('AWS_ACCESS_KEY_ID'), 
                     System.getenv('AWS_SECRET_ACCESS_KEY'),
                     System.getenv('AWS_SESSION_TOKEN'))
-
+                credentialsProvider = StaticCredentialsProvider.create(sessionCredentials)
                 log.info("Using AWS SQS session credentials from environment")
             }
             else {
-                credentials = new BasicAWSCredentials(System.getenv('AWS_ACCESS_KEY_ID'),System.getenv('AWS_SECRET_ACCESS_KEY'));
+                credentialsProvider = bpipe.aws.AwsCredentialSupport.staticCredentials(
+                    System.getenv('AWS_ACCESS_KEY_ID'),
+                    System.getenv('AWS_SECRET_ACCESS_KEY'))
                 log.info("Using AWS SQS fixed credentials from environment")
             }
         }
         
-        if(credentials == null) {
+        if(credentialsProvider == null) {
             throw new IllegalStateException(
             "Unable to resolve credentials for AWS SQS connection. Please specify AWS " +
             "profile in your credentials file, or specify accessKey and accessSecret in your config file")
         }
  
+        def clientBuilder = SqsClient.builder().credentialsProvider(credentialsProvider)
+        if(config.region)
+            clientBuilder.region(Region.of((String)config.region))
+
         SQSConnectionFactory connectionFactory = new SQSConnectionFactory(
                  new ProviderConfiguration(),
-                 AmazonSQSClientBuilder.standard()
-                     .withRegion(config.region)
-                     .withCredentials(new AWSStaticCredentialsProvider(credentials))
-                 );
- 
+                 clientBuilder.build());
+
         // Create the connection
         return connectionFactory.createConnection();
     }

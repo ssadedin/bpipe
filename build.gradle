@@ -91,7 +91,9 @@ dependencies {
     implementation group: 'org.fusesource.jansi', name: 'jansi', version: '1.16'
 
 
-    implementation group: 'org.apache.activemq', name: 'activemq-client', version: '5.19.6'
+    // ActiveMQ Classic 6.x: keeps OpenWire (wire-compatible with 5.x brokers) but uses JMS 3.0 (jakarta.jms)
+    implementation group: 'org.apache.activemq', name: 'activemq-client', version: '6.4.0'
+    implementation 'jakarta.jms:jakarta.jms-api:3.1.0'
 
     implementation group: 'org.glassfish.jersey.core', name: 'jersey-client', version: '2.25.1'
     implementation group: 'org.glassfish.jersey.media', name: 'jersey-media-multipart', version: '2.25.1'
@@ -110,13 +112,17 @@ dependencies {
     implementation group: 'org.xerial', name: 'sqlite-jdbc', version: '3.46.1.3'
     
     implementation group: 'com.google.cloud', name: 'google-cloud-nio', version: '0.62.0-alpha'
-    implementation group: 'com.amazonaws', name: 'aws-java-sdk-ec2', version: '1.12.25'
-    implementation group: 'com.amazonaws', name: 'aws-java-sdk-s3', version: '1.12.25'
-    implementation 'com.amazonaws:aws-java-sdk-sqs:1.12.25'
-    implementation 'com.amazonaws:aws-java-sdk-sts:1.12.25'
-    implementation 'com.amazonaws:amazon-sqs-java-messaging-lib:1.1.2'
+    // SQS JMS library v2.x: JMS-over-SQS on AWS SDK v2 (jakarta.jms)
+    implementation 'com.amazonaws:amazon-sqs-java-messaging-lib:2.1.5'
 
-    implementation group: 'com.upplication', name: 's3fs', version: '2.2.2'
+    implementation 'software.amazon.nio.s3:aws-java-nio-spi-for-s3:2.5.0'
+
+    // AWS SDK v2 (replaces the v1 modules above during the port)
+    implementation platform('software.amazon.awssdk:bom:2.25.0')
+    implementation 'software.amazon.awssdk:ec2'
+    implementation 'software.amazon.awssdk:s3'
+    implementation 'software.amazon.awssdk:sqs'
+    implementation 'software.amazon.awssdk:sts'
     implementation group: 'org.apache.tika', name: 'tika-core', version: '2.4.1'
     
 

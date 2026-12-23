@@ -20,11 +20,11 @@ import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.Map
-import javax.jms.Connection
-import javax.jms.MessageProducer
-import javax.jms.Session
-import javax.jms.Queue
-import javax.jms.TextMessage
+import jakarta.jms.Connection
+import jakarta.jms.MessageProducer
+import jakarta.jms.Session
+import jakarta.jms.Queue
+import jakarta.jms.TextMessage
 
 @Log
 class ActivemqNotificationChannel extends JMSNotificationChannel {

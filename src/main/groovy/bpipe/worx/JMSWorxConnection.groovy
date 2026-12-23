@@ -1,9 +1,9 @@
 package bpipe.worx
 
-import javax.jms.MessageProducer
-import javax.jms.Queue
-import javax.jms.Session
-import javax.jms.TextMessage
+import jakarta.jms.MessageProducer
+import jakarta.jms.Queue
+import jakarta.jms.Session
+import jakarta.jms.TextMessage
 
 class JMSWorxConnection extends WorxConnection {
     
