@@ -162,4 +162,32 @@ class UtilsTest {
         assert Utils.cleanPath("o/foo.txt") == "o/foo.txt"
         assert Utils.cleanPath("../foo.txt") == "../foo.txt"
     }
+
+    @Test
+    void 'moving a file to the current directory does not make it absolute'() {
+
+        // "." has always worked, "./" used to produce ".//name" which cleanPath turned into "/name"
+        for(String dir in [".", "./", ".//"]) {
+            assert Utils.fileToDir("test.txt", dir, false) == "test.txt"
+            assert Utils.fileToDir("foo/test.txt", dir, false) == "test.txt"
+            assert Utils.cleanPath(Utils.fileToDir("test.txt", dir, false)) == "test.txt"
+
+            def pf = Utils.fileToDir(new LocalPipelineFile("test.txt"), dir, false)
+            assert pf instanceof PipelineFile
+            assert Utils.cleanPath(pf.path) == "test.txt"
+        }
+    }
+
+    @Test
+    void 'moving a file to a directory ignores trailing slashes'() {
+        for(String dir in ["out", "out/", "./out", "./out/"]) {
+            assert Utils.cleanPath(Utils.fileToDir("test.txt", dir, false)) == "out/test.txt"
+            assert Utils.cleanPath(Utils.fileToDir(new LocalPipelineFile("test.txt"), dir, false).path) == "out/test.txt"
+        }
+
+        // Absolute directories stay absolute, including the root directory
+        assert Utils.fileToDir("test.txt", "/tmp/out/", false) == "/tmp/out/test.txt"
+        assert Utils.fileToDir("test.txt", "/", false) == "/test.txt"
+    }
+
 }
