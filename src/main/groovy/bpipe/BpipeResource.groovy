@@ -57,6 +57,12 @@ class BpipeResource {
      */
     final String path
 
+    /**
+     * Actual zip entry key, which may differ from path for derived entries
+     * such as cached log tails.
+     */
+    private final String archiveEntry
+
     private final boolean archived
 
     /**
@@ -65,6 +71,7 @@ class BpipeResource {
     BpipeResource(File file) {
         this.realFile = file
         this.path = file.path
+        this.archiveEntry = null
         this.archived = false
     }
 
@@ -72,9 +79,21 @@ class BpipeResource {
      * Create a resource backed by an archive entry.
      */
     BpipeResource(String path) {
+        this(path, path)
+    }
+
+    /**
+     * Create a resource whose display path differs from its archive entry key.
+     */
+    BpipeResource(String path, String archiveEntry) {
         this.path = path
+        this.archiveEntry = archiveEntry
         this.archived = true
         this.realFile = null
+    }
+
+    private String getArchiveKey() {
+        return archiveEntry != null ? archiveEntry : path
     }
 
     /**
@@ -92,31 +111,31 @@ class BpipeResource {
     boolean exists() {
         if(!archived)
             return realFile.exists()
-        return BpipeArchive.resourceExists(path)
+        return BpipeArchive.resourceExists(getArchiveKey())
     }
 
     boolean isFile() {
         if(!archived)
             return realFile.isFile()
-        return BpipeArchive.resourceExists(path) && !BpipeArchive.resourceIsDirectory(path)
+        return BpipeArchive.resourceExists(getArchiveKey()) && !BpipeArchive.resourceIsDirectory(getArchiveKey())
     }
 
     boolean isDirectory() {
         if(!archived)
             return realFile.isDirectory()
-        return BpipeArchive.resourceExists(path) && BpipeArchive.resourceIsDirectory(path)
+        return BpipeArchive.resourceExists(getArchiveKey()) && BpipeArchive.resourceIsDirectory(getArchiveKey())
     }
 
     long lastModified() {
         if(!archived)
             return realFile.lastModified()
-        return BpipeArchive.resourceLastModified(path)
+        return BpipeArchive.resourceLastModified(getArchiveKey())
     }
 
     long length() {
         if(!archived)
             return realFile.length()
-        return BpipeArchive.resourceLength(path)
+        return BpipeArchive.resourceLength(getArchiveKey())
     }
 
     String getName() {
@@ -129,13 +148,13 @@ class BpipeResource {
             File[] files = realFile.listFiles()
             return files == null ? [] : files.collect { File f -> new BpipeResource(f) }
         }
-        return BpipeArchive.listResources(path)
+        return BpipeArchive.listResources(getArchiveKey())
     }
 
     InputStream newInputStream() {
         if(!archived)
             return new FileInputStream(realFile)
-        return BpipeArchive.openResourceStream(path)
+        return BpipeArchive.openResourceStream(getArchiveKey())
     }
 
     Reader newReader(String charset = "UTF-8") {

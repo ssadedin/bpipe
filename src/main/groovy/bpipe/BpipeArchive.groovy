@@ -95,10 +95,27 @@ class BpipeArchive {
 
     private static final String SQLITE_DB_ENTRY = ".bpipe/outputs/outputs.db"
 
+    /**
+     * Prefix for internal cached tail entries.  These entries are hidden from
+     * normal resource listings and are not restored by unarchive.
+     */
+    public static final String TAIL_ENTRY_PREFIX = ".bpipe_tails/"
+
+    /**
+     * Maximum number of lines stored in a cached log tail.
+     */
+    public static final int TAIL_MAX_LINES = 5000
+
+    /**
+     * Logs larger than this size get a cached tail entry in the archive.
+     */
+    public static final long TAIL_THRESHOLD_BYTES = 2L * 1024L * 1024L
+
     // Cached read-only view of the currently archived analysis
     private static ZipFile openZipFile
     private static String openZipPath
     private static Map<String,ZipEntry> zipEntries = [:]
+    private static Map<String,ZipEntry> tailEntries = [:]
     private static Map<String,Long> manifestTimes = [:]
     private static Set<String> allPaths = []
     private static Set<String> filePaths = []
@@ -154,6 +171,7 @@ class BpipeArchive {
             openZipPath = archive.absolutePath
             openZipFile = new ZipFile(archive)
             zipEntries = [:]
+            tailEntries = [:]
             manifestTimes = [:]
             allPaths = new HashSet<String>()
             filePaths = new HashSet<String>()
@@ -187,6 +205,10 @@ class BpipeArchive {
                 String name = normalize(entry.name)
                 if(!name)
                     continue
+                if(name.startsWith(TAIL_ENTRY_PREFIX)) {
+                    tailEntries[name] = entry
+                    continue
+                }
                 boolean isDir = entry.isDirectory() || entry.name.endsWith('/')
                 zipEntries[name] = entry
                 addPath(name, isDir)
@@ -251,7 +273,8 @@ class BpipeArchive {
 
     static boolean resourceExists(String path) {
         ensureArchiveOpen()
-        return allPaths.contains(normalize(path))
+        String p = normalize(path)
+        return allPaths.contains(p) || tailEntries.containsKey(p)
     }
 
     static boolean resourceIsDirectory(String path) {
@@ -266,7 +289,7 @@ class BpipeArchive {
         Long exact = manifestTimes[p]
         if(exact != null)
             return (long)(exact / 1000000L)
-        ZipEntry entry = zipEntries[p]
+        ZipEntry entry = zipEntries[p] ?: tailEntries[p]
         if(entry != null) {
             FileTime t = entry.lastModifiedTime
             return t != null ? t.toMillis() : entry.time
@@ -279,7 +302,7 @@ class BpipeArchive {
         String p = normalize(path)
         if(p == SQLITE_DB_ENTRY && dbPrefixLength > 0)
             return dbPrefixLength
-        ZipEntry entry = zipEntries[p]
+        ZipEntry entry = zipEntries[p] ?: tailEntries[p]
         return entry != null ? entry.size : 0L
     }
 
@@ -297,7 +320,7 @@ class BpipeArchive {
         String p = normalize(path)
         if(p == SQLITE_DB_ENTRY && dbPrefixLength > 0 && !zipEntries.containsKey(p))
             return openPrefixStream(dbPrefixLength)
-        ZipEntry entry = zipEntries[p]
+        ZipEntry entry = zipEntries[p] ?: tailEntries[p]
         if(entry == null)
             throw new FileNotFoundException("No such archive entry: " + path)
         return openZipFile.getInputStream(entry)
@@ -305,6 +328,21 @@ class BpipeArchive {
 
     private static InputStream openPrefixStream(long length) {
         return new BoundedInputStream(new FileInputStream(archiveFile()), length)
+    }
+
+    /**
+     * Return a resource for the cached tail of the given log, if the archive
+     * contains one (only logs larger than {@link #TAIL_THRESHOLD_BYTES} do).
+     */
+    static BpipeResource logTailResource(String logPath) {
+        if(!isArchived())
+            return null
+        ensureArchiveOpen()
+        String p = normalize(logPath)
+        String tailPath = normalize(TAIL_ENTRY_PREFIX + p)
+        if(!tailEntries.containsKey(tailPath))
+            return null
+        return new BpipeResource(p, tailPath)
     }
 
     /**
@@ -403,6 +441,16 @@ class BpipeArchive {
                             }
                             zos.closeEntry()
                             ++fileCount
+
+                            if(zipPath.startsWith('.bpipe/logs/') && zipPath.endsWith('.log') &&
+                               f.length() > TAIL_THRESHOLD_BYTES) {
+                                byte[] tailBytes = readTailBytes(f, TAIL_MAX_LINES)
+                                ZipEntry tailEntry = new ZipEntry(TAIL_ENTRY_PREFIX + zipPath)
+                                setEntryTime(tailEntry, f)
+                                zos.putNextEntry(tailEntry)
+                                zos.write(tailBytes)
+                                zos.closeEntry()
+                            }
                         }
                     }
                 }
@@ -488,6 +536,54 @@ class BpipeArchive {
             }
         }
         return Arrays.equals(magic, actual)
+    }
+
+    /**
+     * Read the last {@code maxLines} lines of a file, returning the raw bytes
+     * from the start of that line range to the end of the file.
+     */
+    private static byte[] readTailBytes(File f, int maxLines) {
+        new RandomAccessFile(f, "r").withCloseable { RandomAccessFile raf ->
+            long len = raf.length()
+            if(len == 0)
+                return new byte[0]
+
+            long scanEnd = len
+            raf.seek(len - 1)
+            if(raf.read() == (int)'\n')
+                scanEnd = len - 1
+
+            long start = 0L
+            int linesFound = 0
+            boolean done = false
+            byte[] buf = new byte[8192]
+            long chunkEnd = scanEnd
+            while(chunkEnd > 0 && !done) {
+                int chunkSize = (int)Math.min((long)buf.length, chunkEnd)
+                long chunkStart = chunkEnd - chunkSize
+                raf.seek(chunkStart)
+                raf.readFully(buf, 0, chunkSize)
+                for(int i = chunkSize - 1; i >= 0; --i) {
+                    if(buf[i] == (byte)'\n') {
+                        ++linesFound
+                        if(linesFound == maxLines) {
+                            start = chunkStart + i + 1
+                            done = true
+                            break
+                        }
+                    }
+                }
+                chunkEnd = chunkStart
+            }
+
+            long tailLen = len - start
+            if(tailLen > Integer.MAX_VALUE)
+                throw new IOException("Log tail is too large to archive: ${f}")
+            byte[] result = new byte[(int)tailLen]
+            raf.seek(start)
+            raf.readFully(result)
+            return result
+        }
     }
 
     private static void setEntryTime(ZipEntry entry, File f) {
@@ -627,7 +723,7 @@ class BpipeArchive {
             Enumeration<? extends ZipEntry> entries = zf.entries()
             while(entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement()
-                if(entry.name == MANIFEST_ENTRY)
+                if(entry.name == MANIFEST_ENTRY || entry.name.startsWith(TAIL_ENTRY_PREFIX))
                     continue
                 String name = entry.name.replace('\\', '/')
                 File outFile = new File(targetDir, name)

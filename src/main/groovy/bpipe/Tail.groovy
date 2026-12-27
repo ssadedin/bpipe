@@ -300,8 +300,15 @@ class Tail {
     }
 
     static void showArchivedTail(BpipeResource logFile, int lines, String threadId, OptionAccessor opts) {
+        BpipeResource source = logFile
+        if(lines <= BpipeArchive.TAIL_MAX_LINES) {
+            BpipeResource cachedTail = BpipeArchive.logTailResource(logFile.path)
+            if(cachedTail != null)
+                source = cachedTail
+        }
+
         List<String> buffer = []
-        logFile.eachLine { String line ->
+        source.eachLine { String line ->
             int tabIndex = line.indexOf('\t')
             String log = line
             if(tabIndex > 0) {
