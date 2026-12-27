@@ -2,11 +2,15 @@ package bpipe.secrets
 
 import static org.junit.Assert.*
 
-import com.amazonaws.AmazonServiceException
-import com.amazonaws.SdkClientException
-import com.amazonaws.services.securitytoken.model.AssumeRoleRequest
-import com.amazonaws.services.securitytoken.model.Credentials
-import com.amazonaws.services.securitytoken.model.GetSessionTokenRequest
+import java.time.Instant
+
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
+import software.amazon.awssdk.awscore.exception.AwsServiceException
+import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.services.sts.model.AssumeRoleRequest
+import software.amazon.awssdk.services.sts.model.Credentials
+import software.amazon.awssdk.services.sts.model.GetSessionTokenRequest
+import software.amazon.awssdk.services.sts.model.StsException
 
 import org.junit.After
 import org.junit.Test
@@ -33,18 +37,23 @@ class AWSSecretProviderTest {
         long now = System.currentTimeMillis()
 
         protected Credentials assumeRole(AssumeRoleRequest request) {
-            return respond(request, request.durationSeconds)
+            return respond(request, request.durationSeconds())
         }
 
         protected Credentials getSessionToken(GetSessionTokenRequest request) {
-            return respond(request, request.durationSeconds)
+            return respond(request, request.durationSeconds())
         }
 
         Credentials respond(Object request, int durationSeconds) {
             requests << request
             if(failWith)
                 throw failWith
-            return new Credentials('ASIAEXAMPLE', 'secretkey/with+chars', 'token==', new Date(now + durationSeconds * 1000L))
+            return Credentials.builder()
+                .accessKeyId('ASIAEXAMPLE')
+                .secretAccessKey('secretkey/with+chars')
+                .sessionToken('token==')
+                .expiration(Instant.ofEpochMilli(now + durationSeconds * 1000L))
+                .build()
         }
     }
 
@@ -60,17 +69,17 @@ class AWSSecretProviderTest {
         SecretLease lease = p.issue(3 * HOUR)
 
         AssumeRoleRequest request = (AssumeRoleRequest)p.requests[0]
-        assertEquals('arn:aws:iam::123:role/upload', request.roleArn)
-        assertEquals(3 * 3600, request.durationSeconds)
-        assertEquals('ext', request.externalId)
-        assertEquals('{"Version":"2012-10-17"}', request.policy)
-        assertTrue(request.roleSessionName ==~ /bpipe-.*-s3_upload/)
+        assertEquals('arn:aws:iam::123:role/upload', request.roleArn())
+        assertEquals(3 * 3600, request.durationSeconds())
+        assertEquals('ext', request.externalId())
+        assertEquals('{"Version":"2012-10-17"}', request.policy())
+        assertTrue(request.roleSessionName() ==~ /bpipe-.*-s3_upload/)
 
         assertEquals([
             AWS_ACCESS_KEY_ID: 'ASIAEXAMPLE',
             AWS_SECRET_ACCESS_KEY: 'secretkey/with+chars',
             AWS_SESSION_TOKEN: 'token==',
-            AWS_CREDENTIAL_EXPIRATION: new Date(p.now + 3 * HOUR).toInstant().toString(),
+            AWS_CREDENTIAL_EXPIRATION: Instant.ofEpochMilli(p.now + 3 * HOUR).toString(),
             AWS_REGION: 'ap-southeast-2',
             AWS_DEFAULT_REGION: 'ap-southeast-2',
         ], lease.values)
@@ -87,7 +96,7 @@ class AWSSecretProviderTest {
         FakeSTSProvider p = provider([:])
         SecretLease lease = p.issue(2 * HOUR)
         assertTrue(p.requests[0] instanceof GetSessionTokenRequest)
-        assertEquals(2 * 3600, ((GetSessionTokenRequest)p.requests[0]).durationSeconds)
+        assertEquals(2 * 3600, ((GetSessionTokenRequest)p.requests[0]).durationSeconds())
         assertFalse(lease.values.containsKey('AWS_REGION'))
     }
 
@@ -95,17 +104,17 @@ class AWSSecretProviderTest {
     void durationIsClamped() {
         FakeSTSProvider p = provider(role_arn: 'arn:aws:iam::123:role/upload')
         p.issue(60 * 1000L)
-        assertEquals(15 * 60, ((AssumeRoleRequest)p.requests[0]).durationSeconds)
+        assertEquals(15 * 60, ((AssumeRoleRequest)p.requests[0]).durationSeconds())
         p.issue(20 * HOUR)
-        assertEquals(12 * 3600, ((AssumeRoleRequest)p.requests[1]).durationSeconds)
+        assertEquals(12 * 3600, ((AssumeRoleRequest)p.requests[1]).durationSeconds())
 
         p = provider([:])
         p.issue(48 * HOUR)
-        assertEquals(36 * 3600, ((GetSessionTokenRequest)p.requests[0]).durationSeconds)
+        assertEquals(36 * 3600, ((GetSessionTokenRequest)p.requests[0]).durationSeconds())
 
         p = provider(role_arn: 'arn:aws:iam::123:role/upload', max_lifetime: '1:00:00')
         p.issue(3 * HOUR)
-        assertEquals(3600, ((AssumeRoleRequest)p.requests[0]).durationSeconds)
+        assertEquals(3600, ((AssumeRoleRequest)p.requests[0]).durationSeconds())
     }
 
     @Test
@@ -125,9 +134,16 @@ class AWSSecretProviderTest {
     @Test
     void durationErrorGivesHint() {
         FakeSTSProvider p = provider(role_arn: 'arn:aws:iam::123:role/upload')
-        AmazonServiceException ase = new AmazonServiceException('The requested DurationSeconds exceeds the MaxSessionDuration set for this role.')
-        ase.errorCode = 'ValidationError'
-        p.failWith = ase
+        AwsErrorDetails details = AwsErrorDetails.builder()
+            .errorCode('ValidationError')
+            .errorMessage('The requested DurationSeconds exceeds the MaxSessionDuration set for this role.')
+            .serviceName('sts')
+            .build()
+        p.failWith = StsException.builder()
+            .message('The requested DurationSeconds exceeds the MaxSessionDuration set for this role.')
+            .awsErrorDetails(details)
+            .statusCode(400)
+            .build()
         try {
             p.issue(3 * HOUR)
             fail()
@@ -141,7 +157,7 @@ class AWSSecretProviderTest {
     @Test
     void missingSourceCredentials() {
         FakeSTSProvider p = provider(profile: 'lab')
-        p.failWith = new SdkClientException('Unable to load AWS credentials from any provider in the chain')
+        p.failWith = SdkClientException.builder().message('Unable to load AWS credentials from any provider in the chain').build()
         try {
             p.issue(HOUR)
             fail()
@@ -161,7 +177,7 @@ class AWSSecretProviderTest {
         assertEquals(1, p.requests.size())
         secret.acquire(4 * HOUR)
         assertEquals(2, p.requests.size())
-        assertEquals(5 * 3600, ((AssumeRoleRequest)p.requests[1]).durationSeconds)
+        assertEquals(5 * 3600, ((AssumeRoleRequest)p.requests[1]).durationSeconds())
     }
 
     @Test
@@ -205,9 +221,9 @@ class AWSSecretProviderTest {
     void credentialsFromStrings() {
         AWSSecretProvider p = new AWSSecretProvider()
         p.configure('s', [type: 'aws', access_key: 'AKIASTATIC', access_secret: 'static/secret'])
-        def creds = p.getSourceCredentialsProvider().credentials
-        assertEquals('AKIASTATIC', creds.AWSAccessKeyId)
-        assertEquals('static/secret', creds.AWSSecretKey)
+        def creds = p.getSourceCredentialsProvider().resolveCredentials()
+        assertEquals('AKIASTATIC', creds.accessKeyId())
+        assertEquals('static/secret', creds.secretAccessKey())
     }
 
     @Test
@@ -222,12 +238,12 @@ class AWSSecretProviderTest {
         p.configure('s', [type: 'aws', accessKey: new URL("$base/access_key/prod"), accessSecret: new URL("$base/secret_access_key/prod")])
 
         def provider = p.getSourceCredentialsProvider()
-        def creds = provider.credentials
-        assertEquals('AKIAROTATED1', creds.AWSAccessKeyId)
-        assertEquals('secret/from+url', creds.AWSSecretKey)
+        def creds = provider.resolveCredentials()
+        assertEquals('AKIAROTATED1', creds.accessKeyId())
+        assertEquals('secret/from+url', creds.secretAccessKey())
 
         // A rotated key is picked up
-        assertEquals('AKIAROTATED2', provider.credentials.AWSAccessKeyId)
+        assertEquals('AKIAROTATED2', provider.resolveCredentials().accessKeyId())
     }
 
     @Test

@@ -27,18 +27,28 @@ package bpipe.executor
 import java.nio.file.Path
 import java.util.logging.Logger
 
-import com.amazonaws.auth.AWSCredentials
-import com.amazonaws.auth.AWSStaticCredentialsProvider
-import com.amazonaws.auth.BasicAWSCredentials
-import com.amazonaws.regions.Regions
-import com.amazonaws.services.ec2.AmazonEC2
-import com.amazonaws.services.ec2.AmazonEC2ClientBuilder
-import com.amazonaws.services.ec2.model.*
-import com.amazonaws.services.s3.AmazonS3
-import com.amazonaws.services.s3.AmazonS3ClientBuilder
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.ec2.Ec2Client
+import software.amazon.awssdk.services.ec2.model.DescribeInstancesRequest
+import software.amazon.awssdk.services.ec2.model.DescribeInstancesResponse
+import software.amazon.awssdk.services.ec2.model.Ec2Exception
+import software.amazon.awssdk.services.ec2.model.IamInstanceProfileSpecification
+import software.amazon.awssdk.services.ec2.model.Instance
+import software.amazon.awssdk.services.ec2.model.InstanceMetadataOptionsRequest
+import software.amazon.awssdk.services.ec2.model.InstanceType
+import software.amazon.awssdk.services.ec2.model.Reservation
+import software.amazon.awssdk.services.ec2.model.ResourceType
+import software.amazon.awssdk.services.ec2.model.RunInstancesRequest
+import software.amazon.awssdk.services.ec2.model.RunInstancesResponse
+import software.amazon.awssdk.services.ec2.model.StartInstancesRequest
+import software.amazon.awssdk.services.ec2.model.Tag
+import software.amazon.awssdk.services.ec2.model.TagSpecification
+import software.amazon.awssdk.services.ec2.model.TerminateInstancesRequest
 
 import bpipe.Command
 import bpipe.CommandStatus
+import bpipe.aws.AwsCredentialSupport
 import bpipe.Config
 import bpipe.ExecutedProcess
 import bpipe.PipelineError
@@ -102,9 +112,7 @@ class AWSEC2CommandExecutor extends CloudExecutor {
      */
     String nullDevice = System.getProperty("os.name").startsWith("Windows") ? "NUL" : "/dev/null";
 
-    protected transient AmazonEC2 ec2
-    
-    protected transient AmazonS3 s3client
+    protected transient Ec2Client ec2
 
     transient List<Process> logsProcesses
     
@@ -249,9 +257,9 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         try {
             if(ec2 == null)
                 this.createClient(this.command.getConfig(this.command.inputs))
-            List<Instance> instances = (List<Instance>)describeInstance()*.reservations*.instances.flatten()
-            Instance instance = instances.find { it.instanceId == instanceId }
-            return instance ? instance.state.name : 'not found'
+            List<Instance> instances = (List<Instance>)describeInstance().reservations().collectMany { it.instances() }.flatten()
+            Instance instance = instances.find { it.instanceId() == instanceId }
+            return instance ? instance.state().name().toString() : 'not found'
         }
         catch(Exception e) {
             log.info "Unable to query state of instance $instanceId: $e"
@@ -301,7 +309,7 @@ class AWSEC2CommandExecutor extends CloudExecutor {
                     this.createClient(this.command.getConfig(this.command.inputs))
                 }
                 
-                ec2.terminateInstances(new TerminateInstancesRequest([instanceId]))
+                ec2.terminateInstances(TerminateInstancesRequest.builder().instanceIds(instanceId).build())
             }
         }
         else {
@@ -339,23 +347,15 @@ class AWSEC2CommandExecutor extends CloudExecutor {
              
         // accessKey / accessSecret may be URL objects (eg: accessKey = new URL('https://...')),
         // in which case the values are retrieved from the URL each time a client is created
-        AWSCredentials credentials = new BasicAWSCredentials(
+        AwsCredentialsProvider credentials = AwsCredentialSupport.staticCredentials(
             Utils.resolvePossibleAuthenticatedURL(config.accessKey)?.trim(),
             Utils.resolvePossibleAuthenticatedURL(config.accessSecret)?.trim()
-        );
+        )
         
-        ec2 = AmazonEC2ClientBuilder
-            .standard()
-            .withCredentials(new AWSStaticCredentialsProvider(credentials))
-            .withRegion(Regions.fromName((String)config.region))
-            .build();        
-        
-          
-        s3client = AmazonS3ClientBuilder
-                .standard()
-                .withCredentials(new AWSStaticCredentialsProvider(credentials))
-                .withRegion(Regions.fromName((String)config.region))
-                .build();
+        ec2 = Ec2Client.builder()
+            .credentialsProvider(credentials)
+            .region(Region.of((String)config.region))
+            .build()
     }
 
     /**
@@ -421,66 +421,71 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             nameTag = (String)config.nameTagPrefix + nameTag
         }
         
-        RunInstancesRequest runInstancesRequest = new RunInstancesRequest();
-        runInstancesRequest.withImageId(image)
-                .withMinCount(1)
-                .withMaxCount(1)
-                .withKeyName(new File(keypair).name.replaceAll('.pem$',''))
-                .withTagSpecifications(
-                    new TagSpecification(resourceType: ResourceType.Instance.toString())
-                        .withTags(new Tag().withKey('Name').withValue(nameTag))
+        RunInstancesRequest.Builder runBuilder = RunInstancesRequest.builder()
+                .imageId(image)
+                .minCount(1)
+                .maxCount(1)
+                .keyName(new File(keypair).name.replaceAll('.pem$',''))
+                .tagSpecifications(
+                    TagSpecification.builder()
+                        .resourceType(ResourceType.INSTANCE)
+                        .tags(Tag.builder().key('Name').value(nameTag).build())
+                        .build()
                 )
 
-        InstanceType instanceType = InstanceType.T1Micro
+        InstanceType instanceType = InstanceType.T1_MICRO
         if(config.containsKey('instanceType')) {
             try {
                 instanceType = InstanceType.fromValue((String)config.instanceType)
-                runInstancesRequest.withInstanceType(instanceType)
+                runBuilder.instanceType(instanceType)
             }
             catch(Exception e) {
                 log.info("Instance type $config.instanceType for $command.name was not a recognised instance type")
-                runInstancesRequest.withInstanceType((String)config.instanceType)
+                runBuilder.instanceType((String)config.instanceType)
             }
         }
 
         if(this.imdsv2 != null) {
-            runInstancesRequest = runInstancesRequest.withMetadataOptions(
-                new InstanceMetadataOptionsRequest()
-                    .withHttpTokens(this.imdsv2 ? 'required' : 'optional')
+            runBuilder.metadataOptions(
+                InstanceMetadataOptionsRequest.builder()
+                    .httpTokens(this.imdsv2 ? 'required' : 'optional')
+                    .build()
             )
         }
         if(config.containsKey('securityGroup')) {
-            runInstancesRequest = runInstancesRequest.withSecurityGroups((String)config.securityGroup)
+            runBuilder.securityGroups((String)config.securityGroup)
         }         
         if(config.containsKey('securityGroupId')) {
-            runInstancesRequest = runInstancesRequest.withSecurityGroupIds((String)config.securityGroupId)
+            runBuilder.securityGroupIds((String)config.securityGroupId)
         }
         if(config.containsKey('subnetId')) {
-            runInstancesRequest = runInstancesRequest.withSubnetId((String)config.subnetId)
+            runBuilder.subnetId((String)config.subnetId)
         }
         
         if(config.containsKey('instanceProfile'))
-            runInstancesRequest.setIamInstanceProfile(new IamInstanceProfileSpecification().withName((String)config.instanceProfile))
+            runBuilder.iamInstanceProfile(IamInstanceProfileSpecification.builder().name((String)config.instanceProfile).build())
             
         def userData = resolveUserData(config)
         if(userData)
-            runInstancesRequest = runInstancesRequest.withUserData(userData)
+            runBuilder.userData(userData)
 
-        RunInstancesResult result       
+        RunInstancesRequest runInstancesRequest = runBuilder.build()
+        RunInstancesResponse result
 
         List<String> retryErrorCodes = [ "InsufficientInstanceCapacity", "VcpuLimitExceeded", "RequestLimitExceeded" ]
         try {
             result = this.ec2.runInstances(runInstancesRequest)
         }
-        catch(AmazonEC2Exception ex) {
-            if(!(ex.errorCode in retryErrorCodes))
+        catch(Ec2Exception ex) {
+            String errorCode = ex.awsErrorDetails()?.errorCode()
+            if(!(errorCode in retryErrorCodes))
                 throw ex
             else
-                throw new CapacityTemporarilyUnavailableException("Unable to acquire instance for job $id (image=$image, instanceType=$instanceType) due to $ex.errorCode", ex)
+                throw new CapacityTemporarilyUnavailableException("Unable to acquire instance for job $id (image=$image, instanceType=$instanceType) due to $errorCode", ex)
         }
 
         boolean isPublicIp = config.getOrDefault('publicIp', true)
-        this.instanceId = result.reservation.instances[0].instanceId
+        this.instanceId = result.instances()[0].instanceId()
         this.hostname = queryHostName(isPublicIp)
         
         log.info "Instance $instanceId started with host name $hostname"
@@ -529,22 +534,22 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         
         createClient(config)
 
-        DescribeInstancesResult dir = describeInstance()
-        if(dir.reservations.isEmpty())
+        DescribeInstancesResponse dir = describeInstance()
+        if(dir.reservations().isEmpty())
             throw new PipelineError("Pre-specified EC2 instance $instanceId is not available / has no reservations in your EC2 account")
             
-        List<Instance> instances = (List<Instance>)dir*.reservations*.instances.flatten()
+        List<Instance> instances = (List<Instance>)dir.reservations().collectMany { it.instances() }.flatten()
 
         log.info "Found ${instances.size()} instances for instanceid $instanceId"
         
-        Instance instance = instances.find { it.state.name == "running" }
+        Instance instance = instances.find { it.state().name().toString() == "running" }
         if(instance == null) {
-            instance = instances.find { it.state.name == "stopped" }
+            instance = instances.find { it.state().name().toString() == "stopped" }
             if(!instance) {
                 throw new PipelineError("AWS EC2 executor was configured to use instance $instanceId, but this instance does not exist in stopped or running state")
             }
             
-            startStoppedInstance(instance.instanceId)
+            startStoppedInstance(instance.instanceId())
         }
 
         assert this.instanceId
@@ -553,22 +558,21 @@ class AWSEC2CommandExecutor extends CloudExecutor {
     }
 
     private startStoppedInstance(String instanceId) {
-        StartInstancesRequest startInstancesRequest = new StartInstancesRequest()
-        startInstancesRequest.setInstanceIds([instanceId])
-        StartInstancesResult result = ec2.startInstances(startInstancesRequest);
+        StartInstancesRequest startInstancesRequest = StartInstancesRequest.builder().instanceIds(instanceId).build()
+        ec2.startInstances(startInstancesRequest);
 
         Utils.waitWithTimeout(120000) {
-            List<Instance> allInstances = (List<Instance>)describeInstance()*.reservations*.instances.flatten()
+            List<Instance> allInstances = (List<Instance>)describeInstance().reservations().collectMany { it.instances() }.flatten()
 
-            Instance theInstance = allInstances.find { it.instanceId == instanceId }
+            Instance theInstance = allInstances.find { it.instanceId() == instanceId }
 
-            if(theInstance.state.name == "running") {
+            if(theInstance.state().name().toString() == "running") {
                 return true
             }
 
             Thread.sleep(10000)
 
-            log.info("Waiting for instance $instanceId to be in running state (current state = $theInstance.state)")
+            log.info("Waiting for instance $instanceId to be in running state (current state = $theInstance.state().name())")
 
             return null
         }
@@ -577,18 +581,18 @@ class AWSEC2CommandExecutor extends CloudExecutor {
     @CompileStatic
     protected String queryHostName(boolean isPublicIp) {
         String hostname = Utils.withRetries(8) {
-            DescribeInstancesResult result = describeInstance();
-            for(Reservation reservations : result.getReservations()) {
-                Instance instance = reservations.instances.find { it.instanceId == instanceId }
+            DescribeInstancesResponse result = describeInstance();
+            for(Reservation reservation : result.reservations()) {
+                Instance instance = reservation.instances().find { it.instanceId() == instanceId }
                 if(isPublicIp) {
-                    if(instance.publicDnsName) {
-                        return instance.publicDnsName
+                    if(instance.publicDnsName()) {
+                        return instance.publicDnsName()
                     }
                 }
                 else {
-                    if(instance.privateDnsName) {
+                    if(instance.privateDnsName()) {
                         // Client may not be able to resolve hostname for private subnet, so return the IP instead
-                        return instance.privateIpAddress
+                        return instance.privateIpAddress()
                     }
                 }
             }
@@ -604,11 +608,9 @@ class AWSEC2CommandExecutor extends CloudExecutor {
     }
 
     @CompileStatic
-    private DescribeInstancesResult describeInstance() {
-        DescribeInstancesRequest request = new DescribeInstancesRequest();
-        request.withInstanceIds(instanceId);
-        DescribeInstancesResult result = ec2.describeInstances(request)
-        return result
+    private DescribeInstancesResponse describeInstance() {
+        DescribeInstancesRequest request = DescribeInstancesRequest.builder().instanceIds(instanceId).build();
+        return ec2.describeInstances(request)
     }
 
     @Override
