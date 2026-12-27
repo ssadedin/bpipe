@@ -38,6 +38,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.RandomAccessFile
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -488,11 +489,11 @@ class BpipeArchive {
                         copyStream(ins, outs, -1L)
                     }
                 }
-                Files.move(combinedTmp.toPath(), zipFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                moveArchiveIntoPlace(combinedTmp, zipFile)
                 combinedTmp = null
             }
             else {
-                Files.move(tmpZip.toPath(), zipFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                moveArchiveIntoPlace(tmpZip, zipFile)
             }
         }
         finally {
@@ -502,6 +503,20 @@ class BpipeArchive {
                 combinedTmp.delete()
         }
         return fileCount
+    }
+
+    /**
+     * Publish a fully written temporary archive at its final path, replacing
+     * any previous archive only after the new file is complete.
+     */
+    private static void moveArchiveIntoPlace(File tempFile, File finalFile) {
+        try {
+            Files.move(tempFile.toPath(), finalFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        catch(AtomicMoveNotSupportedException e) {
+            Files.move(tempFile.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     private static boolean zipPrefixSafe(File bpipeDir, File commandLog, File dbFile) {

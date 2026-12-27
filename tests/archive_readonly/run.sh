@@ -102,4 +102,34 @@ diff -u before.hashes after.hashes || err ".bpipe file contents were not restore
 bpipe run test.groovy test.txt > rerun.out 2>&1 || err "Pipeline run failed after unarchive"
 grep -q "Pipeline Succeeded" rerun.out || err "Pipeline did not succeed after unarchive"
 
+# Re-archiving when an older archive already exists must rebuild atomically and
+# replace it with the new state.
+bpipe archive > rearchive1.out 2>&1 || err "Archive before re-archive setup failed"
+cp .bpipe.zip old_archive.zip
+bpipe unarchive > rearchive_unarchive.out 2>&1 || err "Unarchive before re-archive failed"
+mv old_archive.zip .bpipe.zip
+
+# Modify the working analysis so the new archive differs from the old one
+rm -f test.txt.hello
+bpipe run test.groovy test.txt > rerun2.out 2>&1 || err "Pipeline run before re-archive failed"
+grep -q "Pipeline Succeeded" rerun2.out || err "Pipeline did not succeed before re-archive"
+
+bpipe archive > rearchive2.out 2>&1 || err "Re-archiving with an existing archive failed"
+grep -q "Re-archived" rearchive2.out || err "Re-archive did not report replacing the archive"
+notexists .bpipe commandlog.txt
+exists .bpipe.zip
+
+bpipe history > rearchive_history.out 2>&1 || err "History failed after re-archive"
+[ "$(grep -c 'test.groovy' rearchive_history.out)" -ge 3 ] || err "Re-archived history is missing newer run entries"
+
+# Re-archiving an already archived analysis is a safe no-op
+NEW_SHA=$(sha256sum .bpipe.zip | cut -d' ' -f1)
+bpipe archive > already_archived.out 2>&1 || err "Archiving an already archived analysis should be a no-op"
+grep -q "already archived" already_archived.out || err "Expected already archived message"
+[ "$(sha256sum .bpipe.zip | cut -d' ' -f1)" = "$NEW_SHA" ] || err "No-op re-archive changed the archive"
+
+bpipe unarchive > rearchive_unarchive2.out 2>&1 || err "Unarchive after re-archive failed"
+bpipe query test.txt.hello > rearchive_query.out 2>&1 || err "Query failed after re-archive"
+grep -q "test.txt.hello" rearchive_query.out || err "Query did not show output after re-archive"
+
 true

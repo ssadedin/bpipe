@@ -68,20 +68,23 @@ class ArchiveCommand extends BpipeCommand {
 
         File bpipeDir = new File(dir, '.bpipe')
         if(!bpipeDir.exists()) {
-            if(BpipeArchive.isArchived(dir))
-                throw new IllegalArgumentException("This bpipe analysis is already archived at ${BpipeArchive.archiveFile(dir).path}")
+            if(BpipeArchive.isArchived(dir)) {
+                out.println "MSG: This bpipe analysis is already archived at ${BpipeArchive.archiveFile(dir).path}"
+                return
+            }
             throw new IllegalArgumentException("Could not find a .bpipe folder in directory ${dir} - not a bpipe folder?")
         }
 
-        if(zipFile.exists())
-            throw new IllegalArgumentException("The path ${zipFile.path} already exists. Please delete the existing archive zip first")
-
+        boolean replacingExisting = zipFile.exists()
         int fileCount = BpipeArchive.createArchive(dir, zipFile)
         BpipeArchive.removeWorkingFiles(dir)
 
         if(new File(dir, '.bpipe').exists())
             throw new IllegalStateException("Archive was created at ${zipFile.path} but the .bpipe folder could not be fully removed")
 
-        out.println "MSG: Archived ${fileCount} files to ${zipFile.path}"
+        if(replacingExisting)
+            out.println "MSG: Re-archived ${fileCount} files to ${zipFile.path}"
+        else
+            out.println "MSG: Archived ${fileCount} files to ${zipFile.path}"
     }
 }
