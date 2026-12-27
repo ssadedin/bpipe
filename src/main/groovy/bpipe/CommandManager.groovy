@@ -92,10 +92,12 @@ class CommandManager {
      * Create a command manager
      */
     CommandManager(String commandPath=DEFAULT_COMMAND_DIR, String completedPath=DEFAULT_EXECUTED_DIR) {
-         new File(commandPath).mkdirs()
-         this.commandDir = new File(commandPath)
-         new File(completedPath).mkdirs()
-         this.completedDir = new File(completedPath)
+         this.commandDir = BpipeArchive.resolve(commandPath)
+         this.completedDir = BpipeArchive.resolve(completedPath)
+         if(!BpipeArchive.isArchived()) {
+             this.commandDir.mkdirs()
+             this.completedDir.mkdirs()
+         }
     }
 
     /**
@@ -424,7 +426,7 @@ class CommandManager {
             log.info "No commands directory exists"
         }
         
-        File executedDir = new File(DEFAULT_EXECUTED_DIR)
+        File executedDir = this.completedDir
         
         List<String> statuses = statusEnums == null ? null : statusEnums*.name()
         [executedDir, commandDir].grep {it.exists()}*.eachFileMatch(~/[0-9]+/) { File f ->

@@ -47,7 +47,8 @@ class ChecksCommand extends BpipeCommand {
     @Override
     public void run(Writer out) {
         
-        if(!new File(".bpipe").exists()) {
+        boolean archived = BpipeArchive.isArchived()
+        if(!archived && !new File(".bpipe").exists()) {
             out.println ""
             out.println "Could not find a Bpipe pipeline in this folder: has Bpipe been run here?"
             out.println ""
@@ -73,6 +74,12 @@ class ChecksCommand extends BpipeCommand {
             System.exit(0)
         }
         
+        if(archived && (opts.o || opts.f)) {
+            out.println BpipeArchive.ARCHIVED_MESSAGE
+            out.flush()
+            System.exit(1)
+        }
+        
         if(opts.o || opts.f) {
             
             bpipe.Runner.readUserConfig()
@@ -95,7 +102,7 @@ class ChecksCommand extends BpipeCommand {
         
         printChecks(checks)
         
-        if(opts.l) {
+        if(opts.l || archived) {
             System.exit(0)
         }
         

@@ -67,7 +67,7 @@ class OutputMetaDataStoreFactory {
         
         // SQLite backend
         
-        File outputsDir = new File(OutputMetaData.OUTPUT_METADATA_DIR)
+        File outputsDir = BpipeArchive.resolve(OutputMetaData.OUTPUT_METADATA_DIR)
         File dbFile = new File(outputsDir, 'outputs.db')
         
         // Migration detection: SQLite DB absent but .properties files exist

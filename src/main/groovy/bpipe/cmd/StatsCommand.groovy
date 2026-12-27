@@ -33,6 +33,7 @@ import static org.fusesource.jansi.Ansi.*
 import static org.fusesource.jansi.Ansi.Color.*
 import org.fusesource.jansi.AnsiConsole
 
+import bpipe.BpipeArchive
 import bpipe.Config
 import bpipe.Utils
 
@@ -57,7 +58,7 @@ class StatsCommand extends BpipeCommand {
         
         List<File> resultFiles
         if(opts.all) {
-            resultFiles = new File(".bpipe/results").listFiles().grep { it.name.endsWith('.xml') }
+            resultFiles = BpipeArchive.resolve(".bpipe/results").listFiles()?.grep { it.name.endsWith('.xml') } ?: []
         }
         else {
             List<String> positional = (opts.arguments() ?: []) as List<String>

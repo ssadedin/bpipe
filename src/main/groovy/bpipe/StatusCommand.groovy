@@ -92,7 +92,7 @@ class StatusCommand extends BpipeCommand {
         }
         else {
             String pid = getLastLocalPID()
-            File resultFile = new File(".bpipe/results/${pid}.xml")
+            File resultFile = BpipeArchive.resolve(".bpipe/results/${pid}.xml")
             
             if(!resultFile.exists()) {
                 out.println """

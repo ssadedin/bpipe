@@ -130,7 +130,10 @@ class Check {
         if(comment != null)
             p.comment = comment
         
-        p.store(getFile(stage,name,branchHash).newWriter(), "Bpipe Check Properties")
+        File checkFile = getFile(stage,name,branchHash)
+        if(checkFile.parentFile && !checkFile.parentFile.exists())
+            checkFile.parentFile.mkdirs()
+        p.store(checkFile.newWriter(), "Bpipe Check Properties")
     }
     
     /**
@@ -170,7 +173,7 @@ class Check {
         if(branchHash == "")
             branchHash = "all"
         def checkName = FastUtils.dotJoin(branchHash,stageName,name?.toLowerCase()?.replaceAll(" ","_"),"properties")
-        return new File(Checker.CHECK_DIR, checkName) 
+        return new File(Checker.getCheckDir(), checkName)
     }
     
     /**
@@ -234,8 +237,12 @@ class Check {
      * 
      * @return
      */
-    static List<Check> loadAll(File dir=Checker.CHECK_DIR) {
-        def allFiles = dir.listFiles().grep { File f -> f.name.endsWith(".properties") }
+    static List<Check> loadAll(File dir=null) {
+        if(dir == null)
+            dir = Checker.getCheckDir()
+        if(!dir.exists())
+            return []
+        def allFiles = dir.listFiles()?.grep { File f -> f.name.endsWith(".properties") } ?: []
         return allFiles.collect { new Check().load(it) }
     }
 

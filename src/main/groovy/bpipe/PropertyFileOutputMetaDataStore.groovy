@@ -112,7 +112,7 @@ class PropertyFileOutputMetaDataStore implements OutputMetaDataStore {
         Utils.time("Output folder scan (concurrency=$concurrency)") {
             
             List<File> files = 
-               (List)new File(OutputMetaData.OUTPUT_METADATA_DIR)
+               (List)BpipeArchive.resolve(OutputMetaData.OUTPUT_METADATA_DIR)
                    .listFiles()
                    .findAll { isOutputMetaFile(it) } 
                                 

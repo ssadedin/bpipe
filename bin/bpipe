@@ -770,6 +770,19 @@ display_log() {
         TERM_HEIGHT=80
     fi
 
+    if [ -e .bpipe.zip ] && [ ! -d .bpipe ];
+    then
+        let 'TAIL_ROWS=TERM_HEIGHT-7' 2>/dev/null || TAIL_ROWS=$TERM_HEIGHT
+        if echo "$*" | grep -q '\-n' ;
+        then
+            ROWS_OPT=""
+        else
+            ROWS_OPT="-n $TAIL_ROWS"
+        fi
+        java -Xmx${MAX_JAVA_MEM} -classpath "$CP:$BPIPE_JAR" $BPIPEDEBUG -Dbpipe.home="$JVM_BPIPE_HOME" bpipe.Tail9 $ROWS_OPT $*
+        return $?
+    fi
+
     get_last_run_pid
     
     LOG_ID=$LAST_PID
@@ -831,17 +844,23 @@ source $BPIPE_HOME/bin/bpipe-utils.sh
 # Default directory for pipes - user can override by setting BPIPE_LIB themselves
 : ${BPIPE_LIB:="$HOME/bpipes"}
 
-tmsg " Creating launch and log directories"
-
-if [ ! -e .bpipe/launch ] || [ ! -e .bpipe/logs ];
-then
-    # Make sure needed directories exist
-    mkdir -p .bpipe/launch .bpipe/logs
-fi
-
 COMMAND="$1"
 TESTMODE=""
 MODEFLAG=""
+
+# Detect archived analyses before creating any .bpipe files. Only read-only
+# commands (and archive/unarchive themselves) are permitted while archived.
+if [ -e .bpipe.zip ] && [ ! -d .bpipe ];
+then
+    case "$COMMAND" in
+        completions|history|log|errors|checks|query|stats|status|jobs|unarchive|archive)
+            ;;
+        *)
+            echo "This bpipe analysis is archived: run 'bpipe unarchive' to restore the files first"
+            exit 1
+            ;;
+    esac
+fi
 
 tmsg " Determining class path"
 get_classpath
@@ -860,36 +879,7 @@ then
     exit
 elif [ "$COMMAND" == "history" ];
 then
-    shift 1
-    if [ -e .bpipe/history ];
-    then
-        while IFS='' read -r CMD_LINE || [ -n "$CMD_LINE" ]; do
-            # Extract the PID (first tab-separated field)
-            PID=$(printf '%s' "$CMD_LINE" | cut -f1)
-            CMD=$(printf '%s' "$CMD_LINE" | cut -f2-)
-
-            # Build a list of possible timestamp sources (most specific first)
-            TIMESTAMP=""
-            candidates=(".bpipe/logs/${PID}.bpipe.log" "$BPIPE_DB_DIR/jobs/$PID" ".bpipe/history")
-            for candidate in "${candidates[@]}"; do
-                if [ -e "$candidate" ]; then
-                    if $IS_MAC; then
-                        TIMESTAMP=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M:%S' "$candidate")
-                    else
-                        TIMESTAMP=$(date -r "$candidate" +'%Y-%m-%d %H:%M:%S')
-                    fi
-                    break
-                fi
-            done
-
-            printf '%s\t%s\n' "$TIMESTAMP" "$CMD_LINE"
-        done < .bpipe/history
-    else
-        echo
-        echo "No history found"
-        echo
-    fi
-    exit
+    launch_in_foreground $*
 elif [ "$COMMAND" == "appcds" ];
 then
     shift 1
@@ -1007,6 +997,7 @@ elif [ "$COMMAND" == "cleanup" ] || \
          [ "$COMMAND" == "preserve" ] || \
          [ "$COMMAND" == "preallocate" ] || \
          [ "$COMMAND" == "archive" ] || \
+         [ "$COMMAND" == "unarchive" ] || \
          [ "$COMMAND" == "autoarchive" ] || \
          [ "$COMMAND" == "stats" ] || \
          [ "$COMMAND" == "install" ] || \
@@ -1169,6 +1160,12 @@ fi
 
 ################# Default Command => Run ################
 tmsg " Starting"
+
+# Make sure needed directories exist before launching a pipeline run
+if [ ! -e .bpipe/launch ] || [ ! -e .bpipe/logs ];
+then
+    mkdir -p .bpipe/launch .bpipe/logs
+fi
 
 
 # Don't keep history if no arguments provided

@@ -42,7 +42,9 @@ import static org.fusesource.jansi.Ansi.Color.*
 
 import bpipe.agent.AgentRunner
 import bpipe.cmd.ArchiveCommand
+import bpipe.cmd.HistoryCommand
 import bpipe.cmd.PreallocateCommand
+import bpipe.cmd.UnarchiveCommand
 import bpipe.cmd.Stop;
 import bpipe.worx.WorxEventListener;
 
@@ -96,7 +98,8 @@ class Runner {
                    cleanup
                    query <file>
                    preallocate
-                   archive [--delete] <zip file path>
+                   archive
+                   unarchive
                    autoarchive
                    preserve
                    register <pipeline> <in1> <in2>...
@@ -180,7 +183,47 @@ class Runner {
             System.exit(1)
         }
         
-        def db = new File(".bpipe")
+        String mode = System.getProperty("bpipe.mode")
+        
+        // Commands that must run without creating or touching .bpipe, and
+        // which are the only commands allowed when the analysis is archived.
+        if(mode == "history") {
+            new HistoryCommand(args as List).run(System.out)
+            exit(0)
+        }
+        if(mode == "unarchive") {
+            PrintWriter commandOut = new PrintWriter(System.out, true)
+            try {
+                new UnarchiveCommand(args as List).run(commandOut)
+            }
+            catch(IllegalArgumentException e) {
+                System.out.println(e.message)
+                System.exit(1)
+            }
+            commandOut.flush()
+            exit(0)
+        }
+        if(mode == "archive" || mode == "autoarchive") {
+            Config.config["mode"] = mode
+            PrintWriter commandOut = new PrintWriter(System.out, true)
+            try {
+                new ArchiveCommand(args as List).run(commandOut)
+            }
+            catch(IllegalArgumentException e) {
+                System.out.println(e.message)
+                System.exit(1)
+            }
+            commandOut.flush()
+            exit(0)
+        }
+        
+        if(BpipeArchive.isArchived() &&
+           !(mode in ["query", "stats", "status", "jobs"])) {
+            println BpipeArchive.ARCHIVED_MESSAGE
+            System.exit(1)
+        }
+        
+        File db = BpipeArchive.resolve(".bpipe")
         if(!db.exists())
             if(!db.mkdir())
                 throw new RuntimeException("Bpipe was not able to make its database directory, .bpipe in the local folder.  Is this folder read-only?")
@@ -194,11 +237,15 @@ class Runner {
         // Read user config early to ensure it's available for BpipeDB
         readUserConfig()
         
+        if(BpipeArchive.isArchived())
+            Config.config.eraseLogsOnExit = false
+        
         // Initialize database directories after config is read
         CENTRAL_JOB_DIR = BpipeDB.getFile("jobs")
         COMPLETED_DIR = BpipeDB.getFile("completed")
         
-        Config.config.outputLogPath = ".bpipe/logs/${pid}.log"
+        File outputLog = BpipeArchive.resolve(".bpipe/logs/${pid}.log")
+        Config.config.outputLogPath = outputLog.path
         
         // println "Starting Runner at ${new Date()}..."
             
@@ -210,8 +257,6 @@ class Runner {
         // to be removed from the user's folder
 //        log.info "Adding shutdown hook"
         System.addShutdownHook(Runner.&shutdown)
-        
-        String mode = System.getProperty("bpipe.mode")
         
         
         if(mode == "agent")  {
@@ -251,20 +296,6 @@ class Runner {
             log.info("Mode is preallocate")
             Config.config["mode"] = mode
             new PreallocateCommand(args as List).run(System.out)
-            exit(0) 
-        }
-        else
-        if(mode == "archive")  {
-            log.info("Mode is archive")
-            Config.config["mode"] = mode
-            new ArchiveCommand(args as List).run(System.out)
-            exit(0) 
-        }
-        else
-        if(mode == "autoarchive")  {
-            log.info("Mode is autoarchive")
-            Config.config["mode"] = mode
-            new ArchiveCommand(['--delete'] + args.grep { String arg -> arg.startsWith('-') } + ['.bpipe.zip']).run(System.out)
             exit(0) 
         }
         else
@@ -764,7 +795,9 @@ class Runner {
         def parentLog = log.getParent()
         parentLog.getHandlers().each { parentLog.removeHandler(it) }
         
-        File logFile = new File(".bpipe/${logFileName}.log")
+        File logFile = BpipeArchive.resolve(".bpipe/${logFileName}.log")
+        if(logFile.parentFile && !logFile.parentFile.exists())
+            logFile.parentFile.mkdirs()
         if(logFile.exists()) {
             logFile.delete()
         }
@@ -776,8 +809,10 @@ class Runner {
 
         try {
             // Another log file for history
-            new File(".bpipe/logs").mkdirs()
-            Handler pidLog = pid == "tests" ? new ConsoleHandler() : new FileHandler(".bpipe/logs/${pid}.${logFileName}.log")
+            File logsDir = BpipeArchive.resolve(".bpipe/logs")
+            logsDir.mkdirs()
+            File pidLogFile = BpipeArchive.resolve(".bpipe/logs/${pid}.${logFileName}.log")
+            Handler pidLog = pid == "tests" ? new ConsoleHandler() : new FileHandler(pidLogFile.path)
             pidLog.setFormatter(new BpipeLogFormatter())
             parentLog.addHandler(pidLog)
         }
@@ -974,7 +1009,7 @@ class Runner {
                 return
             }
             
-            if(new File(".bpipe/stopped/$pid").exists())
+            if(BpipeArchive.resolve(".bpipe/stopped/$pid").exists())
                 System.err.println "MSG: Bpipe stopped by stop command: " + new Date()
             else
                 System.err.println "ERROR: Abnormal termination - check bpipe and operating system has enough memory! (mode = $Config.config.mode)"
@@ -999,8 +1034,8 @@ class Runner {
             }
         }
             
-        if(Config.config.eraseLogsOnExit && parentPid != null) {
-            new File(".bpipe/logs/${parentPid}.erase.log").text=""
+        if(Config.config.eraseLogsOnExit && parentPid != null && !BpipeArchive.isArchived()) {
+            BpipeArchive.resolve(".bpipe/logs/${parentPid}.erase.log").text=""
         }
             
         if(cleanupRequired) {

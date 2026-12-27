@@ -103,7 +103,7 @@ class SQLiteOutputMetaDataStore implements OutputMetaDataStore {
         flushIntervalMs = (int)(Config.userConfig?.getOrDefault('outputMetaData', [:])?.flushIntervalMs ?: 200)
         batchSize = (int)(Config.userConfig?.getOrDefault('outputMetaData', [:])?.batchSize ?: 100)
         
-        File dbDir = new File(OutputMetaData.OUTPUT_METADATA_DIR)
+        File dbDir = BpipeArchive.resolve(OutputMetaData.OUTPUT_METADATA_DIR)
         if(!dbDir.exists()) {
             dbDir.mkdirs()
         }

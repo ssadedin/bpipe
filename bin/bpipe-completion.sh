@@ -25,7 +25,7 @@ _bpipe_complete() {
 
     local commands=(
         run test debug touch execute retry remake resume stop history log jobs
-        checks override status cleanup query preallocate archive autoarchive
+        checks override status cleanup query preallocate archive unarchive autoarchive
         preserve register diagram diagrameditor console documentation
         cleancommands agent queue dev completions
     )
@@ -86,9 +86,6 @@ _bpipe_complete() {
     fi
 
     if [ "$cmd" == "archive" ] || [ "$cmd" == "autoarchive" ]; then
-        if [[ "$cur" == -* ]]; then
-            COMPREPLY=($(compgen -W '--delete' -- "$cur"))
-        fi
         return
     fi
 

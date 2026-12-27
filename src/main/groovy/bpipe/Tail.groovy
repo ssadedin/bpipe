@@ -72,19 +72,31 @@ class Tail {
             System.exit(0)
         }
         
-        Utils.configureSimpleLogging(".bpipe/bpipe.tail." + System.currentTimeMillis() + ".log")
+        File tailLog = BpipeArchive.resolve(".bpipe/bpipe.tail." + System.currentTimeMillis() + ".log")
+        if(tailLog.parentFile && !tailLog.parentFile.exists())
+            tailLog.parentFile.mkdirs()
+        Utils.configureSimpleLogging(tailLog.path)
         if(opts.v)
             Utils.configureVerboseLogging()
         
         int lines = opts.n ? opts.n.toInteger() : DEFAULT_LINES
         String threadId = opts.t ?: null
         
-        if(opts.arguments().size()==0) {
-            logCli.usage()
-            System.exit(1)
+        String jobId
+        if(opts.arguments().size() == 0) {
+            if(BpipeArchive.isArchived()) {
+                jobId = findLatestArchiveJobId()
+            }
+            else {
+                logCli.usage()
+                System.exit(1)
+            }
         }
-        
-        String jobId = opts.arguments()[0]
+        else {
+            jobId = opts.arguments()[0]
+            if(BpipeArchive.isArchived() && (jobId == "-1" || jobId == "__archive__"))
+                jobId = findLatestArchiveJobId()
+        }
         checkValidJobId(jobId)
             
         
@@ -107,7 +119,27 @@ class Tail {
     }
     
     static File getJobLogFile(String jobId) {
-       new File(".bpipe/logs/${jobId}.log")     
+       BpipeArchive.resolve(".bpipe/logs/${jobId}.log")
+    }
+
+    /**
+     * Find the most recent job id from an archived analysis.  Results XML
+     * files are preferred because they give the job id directly; if there are
+     * none, fall back to the most recently modified log file.
+     */
+    static String findLatestArchiveJobId() {
+        File resultsDir = BpipeArchive.resolve(".bpipe/results")
+        File latestResult = resultsDir.exists() ? resultsDir.listFiles()?.grep { it.name.endsWith('.xml') }?.sort { it.lastModified() }?.last() : null
+        if(latestResult)
+            return latestResult.name.replaceAll(/[^0-9]/, '')
+
+        File logsDir = BpipeArchive.resolve(".bpipe/logs")
+        List<File> logs = logsDir.exists() ? (logsDir.listFiles()?.grep { it.name ==~ /[0-9]+\.log/ }?.toList() ?: []) : []
+        File latestLog = logs ? logs.sort { it.lastModified() }.last() : null
+        if(latestLog)
+            return latestLog.name.replaceAll(/[^0-9]/, '')
+
+        return "-1"
     }
     
     /**
@@ -140,7 +172,7 @@ class Tail {
     static void showFailedCommands(File logFile) {
         
         // Open the most recent results file
-        def results = new File(".bpipe/results").listFiles()?.grep {it.name.endsWith('.xml') }?.max { it.lastModified() }
+        def results = BpipeArchive.resolve(".bpipe/results").listFiles()?.grep {it.name.endsWith('.xml') }?.max { it.lastModified() }
         if(!results) {
             println "\nNo Bpipe pipeline results were found yet in this directory.\n"
             return

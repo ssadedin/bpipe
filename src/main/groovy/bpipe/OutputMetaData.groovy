@@ -385,7 +385,7 @@ class OutputMetaData implements Serializable {
      */
     File getPropertyFileForOutputFile(String outputFile) {
         
-        File outputsDir = new File(OUTPUT_METADATA_DIR)
+        File outputsDir = BpipeArchive.resolve(OUTPUT_METADATA_DIR)
         if(!outputsDir.exists()) 
             outputsDir.mkdirs()
             
