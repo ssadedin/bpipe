@@ -72,9 +72,16 @@ class Tail {
             System.exit(0)
         }
         
-        File tailLog = BpipeArchive.resolve(".bpipe/bpipe.tail." + System.currentTimeMillis() + ".log")
-        if(tailLog.parentFile && !tailLog.parentFile.exists())
-            tailLog.parentFile.mkdirs()
+        File tailLog
+        if(BpipeArchive.isArchived()) {
+            tailLog = new File(System.getProperty("java.io.tmpdir"), "bpipe-tail-" + System.currentTimeMillis() + ".log")
+            tailLog.deleteOnExit()
+        }
+        else {
+            tailLog = new File(".bpipe/bpipe.tail." + System.currentTimeMillis() + ".log")
+            if(tailLog.parentFile && !tailLog.parentFile.exists())
+                tailLog.parentFile.mkdirs()
+        }
         Utils.configureSimpleLogging(tailLog.path)
         if(opts.v)
             Utils.configureVerboseLogging()
@@ -101,7 +108,7 @@ class Tail {
             
         
         // Open the file
-        File logFile = getJobLogFile(jobId)
+        BpipeResource logFile = getJobLogFile(jobId)
         if(opts.e) {
             showFailedCommands(logFile)
         }
@@ -118,8 +125,8 @@ class Tail {
         }
     }
     
-    static File getJobLogFile(String jobId) {
-       BpipeArchive.resolve(".bpipe/logs/${jobId}.log")
+    static BpipeResource getJobLogFile(String jobId) {
+       BpipeArchive.resource(".bpipe/logs/${jobId}.log")
     }
 
     /**
@@ -128,14 +135,14 @@ class Tail {
      * none, fall back to the most recently modified log file.
      */
     static String findLatestArchiveJobId() {
-        File resultsDir = BpipeArchive.resolve(".bpipe/results")
-        File latestResult = resultsDir.exists() ? resultsDir.listFiles()?.grep { it.name.endsWith('.xml') }?.sort { it.lastModified() }?.last() : null
+        BpipeResource resultsDir = BpipeArchive.resource(".bpipe/results")
+        BpipeResource latestResult = resultsDir.exists() ? resultsDir.listFiles()?.grep { it.name.endsWith('.xml') }?.sort { it.lastModified() }?.last() : null
         if(latestResult)
             return latestResult.name.replaceAll(/[^0-9]/, '')
 
-        File logsDir = BpipeArchive.resolve(".bpipe/logs")
-        List<File> logs = logsDir.exists() ? (logsDir.listFiles()?.grep { it.name ==~ /[0-9]+\.log/ }?.toList() ?: []) : []
-        File latestLog = logs ? logs.sort { it.lastModified() }.last() : null
+        BpipeResource logsDir = BpipeArchive.resource(".bpipe/logs")
+        List<BpipeResource> logs = logsDir.exists() ? (logsDir.listFiles()?.grep { it.name ==~ /[0-9]+\.log/ }?.toList() ?: []) : []
+        BpipeResource latestLog = logs ? logs.sort { it.lastModified() }.last() : null
         if(latestLog)
             return latestLog.name.replaceAll(/[^0-9]/, '')
 
@@ -158,7 +165,7 @@ class Tail {
             System.exit(1)
         }
         
-        File logFile = getJobLogFile(jobId)
+        BpipeResource logFile = getJobLogFile(jobId)
         if(!logFile.exists()) {
             println ""
             println "ERROR: no log file found for run $jobId"
@@ -169,10 +176,10 @@ class Tail {
         }
     }
     
-    static void showFailedCommands(File logFile) {
+    static void showFailedCommands(BpipeResource logFile) {
         
         // Open the most recent results file
-        def results = BpipeArchive.resolve(".bpipe/results").listFiles()?.grep {it.name.endsWith('.xml') }?.max { it.lastModified() }
+        def results = BpipeArchive.resource(".bpipe/results").listFiles()?.grep {it.name.endsWith('.xml') }?.max { it.lastModified() }
         if(!results) {
             println "\nNo Bpipe pipeline results were found yet in this directory.\n"
             return
@@ -180,7 +187,7 @@ class Tail {
         
         // Parse the XML to find the commands that failed
         def failedCommands =  
-            new XmlSlurper().parse(results).commands.command.grep { it.exitCode.text() !="0" }.id*.text()
+            new XmlSlurper().parseText(results.text).commands.command.grep { it.exitCode.text() !="0" }.id*.text()
         
         def runId = results.name.replaceAll('[^0-9]','')
         
@@ -199,9 +206,9 @@ class Tail {
      * @param logFile
      * @param stageId
      */
-    static void showStageLog(File logFile, String stageId) {
+    static void showStageLog(BpipeResource logFile, String stageId) {
         
-        log.info "Searching for commands for stage $stageId in log file " + logFile.absolutePath
+        log.info "Searching for commands for stage $stageId in log file " + logFile.path
         
         // Read all the commands
         List<Command> commands = new CommandManager().getCommandsByStatus()
@@ -233,7 +240,7 @@ class Tail {
      * @param logFile
      * @param commandId
      */
-    static void showCommandLog(File logFile, String commandId) {
+    static void showCommandLog(BpipeResource logFile, String commandId) {
         OutputLogEntry logEntry = logFile.withReader { r ->
             OutputLogIterator i = new OutputLogIterator(r)
             i.find { it.commandId == commandId }
@@ -283,8 +290,35 @@ class Tail {
         println ""
     }
     
+    static void showTail(BpipeResource logFile, int lines, String threadId, OptionAccessor opts) {
+        if(logFile.realFileOrNull != null) {
+            showTailFile(logFile.realFileOrNull, lines, threadId, opts)
+        }
+        else {
+            showArchivedTail(logFile, lines, threadId, opts)
+        }
+    }
+
+    static void showArchivedTail(BpipeResource logFile, int lines, String threadId, OptionAccessor opts) {
+        List<String> buffer = []
+        logFile.eachLine { String line ->
+            int tabIndex = line.indexOf('\t')
+            String log = line
+            if(tabIndex > 0) {
+                String metaData = line.substring(0, tabIndex)
+                log = line.size() > tabIndex + 1 ? line.substring(tabIndex + 1) : ""
+                if(threadId && metaData.indexOf(threadId) != 1)
+                    return
+            }
+            buffer << log
+            if(buffer.size() > lines)
+                buffer.remove(0)
+        }
+        buffer.each { println(it) }
+    }
+
     @CompileStatic
-    static void showTail(File logFile, int lines, String threadId, OptionAccessor opts) {
+    static void showTailFile(File logFile, int lines, String threadId, OptionAccessor opts) {
         
         if(opts['x']) {
             println ""

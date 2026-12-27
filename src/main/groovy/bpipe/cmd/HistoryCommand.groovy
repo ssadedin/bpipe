@@ -32,6 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.List
 
 import bpipe.BpipeArchive
+import bpipe.BpipeResource
 import groovy.util.logging.Log
 
 /**
@@ -59,7 +60,7 @@ class HistoryCommand {
     }
 
     void run(Writer out) {
-        File history = BpipeArchive.resolve(".bpipe/history")
+        BpipeResource history = BpipeArchive.resource(".bpipe/history")
         if(!history.exists()) {
             out.println ""
             out.println "No history found"
@@ -78,18 +79,19 @@ class HistoryCommand {
             String pid = cmdLine.contains('\t') ? cmdLine.substring(0, cmdLine.indexOf('\t')) : cmdLine
             String timestamp = ""
 
-            List<File> candidates = [
-                BpipeArchive.resolve(".bpipe/logs/${pid}.bpipe.log"),
-                new File(dbPath, "jobs/${pid}"),
-                BpipeArchive.resolve(".bpipe/history")
-            ]
+            BpipeResource logFile = BpipeArchive.resource(".bpipe/logs/${pid}.bpipe.log")
+            File jobFile = new File(dbPath, "jobs/${pid}")
 
-            for(File candidate in candidates) {
-                if(candidate.exists()) {
-                    timestamp = dateFormat.format(new Date(candidate.lastModified()))
-                    break
-                }
-            }
+            long modified = 0L
+            if(logFile.exists())
+                modified = logFile.lastModified()
+            else if(jobFile.exists())
+                modified = jobFile.lastModified()
+            else
+                modified = history.lastModified()
+
+            if(modified > 0)
+                timestamp = dateFormat.format(new Date(modified))
 
             out.println "${timestamp}\t${cmdLine}"
         }

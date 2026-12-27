@@ -111,17 +111,17 @@ class PropertyFileOutputMetaDataStore implements OutputMetaDataStore {
         List result = []
         Utils.time("Output folder scan (concurrency=$concurrency)") {
             
-            List<File> files = 
-               (List)BpipeArchive.resolve(OutputMetaData.OUTPUT_METADATA_DIR)
+            List<BpipeResource> files = 
+               BpipeArchive.resource(OutputMetaData.OUTPUT_METADATA_DIR)
                    .listFiles()
-                   .findAll { isOutputMetaFile(it) } 
+                   .findAll { BpipeResource f -> f.isFile() && isOutputMetaFile(f.name) } 
                                 
             if(files.isEmpty())
                 return files
                     
             groovyx.gpars.GParsPool.withPool(concurrency) { 
-                result.addAll(files.collectParallel { File f ->
-                    OutputMetaData.fromFile(f)
+                result.addAll(files.collectParallel { BpipeResource f ->
+                    OutputMetaData.fromResource(f)
                 }.grep { it != null }.sort { it.timestamp })
             }
         }
@@ -137,8 +137,13 @@ class PropertyFileOutputMetaDataStore implements OutputMetaDataStore {
      */
     @CompileStatic
     static boolean isOutputMetaFile(File file) {
-        !file.name.startsWith(".") && !file.isDirectory() &&
-        !file.name.equals("outputGraph.ser") && !file.name.equals("outputGraph2.ser") &&
-        !file.name.equals("outputs.db")
+        !file.isDirectory() && isOutputMetaFile(file.name)
+    }
+
+    @CompileStatic
+    static boolean isOutputMetaFile(String fileName) {
+        !fileName.startsWith(".") &&
+        !fileName.equals("outputGraph.ser") && !fileName.equals("outputGraph2.ser") &&
+        !fileName.equals("outputs.db")
     }
 }

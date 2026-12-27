@@ -185,6 +185,16 @@ class Check {
     Check load(File file) {
         Properties p = new Properties()
         file.withReader { r -> p.load(r) }
+        return loadProperties(p)
+    }
+
+    Check load(BpipeResource resource) {
+        Properties p = new Properties()
+        resource.withInputStream { InputStream ins -> p.load(ins) }
+        return loadProperties(p)
+    }
+
+    private Check loadProperties(Properties p) {
         this.branch = p.branch
         this.stage = p.stage
         this.executed = p.executed ? new Date(p.executed.toLong()) : null
@@ -238,11 +248,21 @@ class Check {
      * @return
      */
     static List<Check> loadAll(File dir=null) {
-        if(dir == null)
-            dir = Checker.getCheckDir()
-        if(!dir.exists())
+        if(dir != null) {
+            if(!dir.exists())
+                return []
+            def allFiles = dir.listFiles()?.grep { File f -> f.name.endsWith(".properties") } ?: []
+            return allFiles.collect { new Check().load(it) }
+        }
+        if(BpipeArchive.isArchived()) {
+            List<BpipeResource> files = BpipeArchive.resource(".bpipe/checks").listFiles()
+                .findAll { BpipeResource r -> r.isFile() && r.name.endsWith(".properties") }
+            return files.collect { BpipeResource r -> new Check().load(r) }
+        }
+        File checkDir = Checker.getCheckDir()
+        if(!checkDir.exists())
             return []
-        def allFiles = dir.listFiles()?.grep { File f -> f.name.endsWith(".properties") } ?: []
+        def allFiles = checkDir.listFiles()?.grep { File f -> f.name.endsWith(".properties") } ?: []
         return allFiles.collect { new Check().load(it) }
     }
 

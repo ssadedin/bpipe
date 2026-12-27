@@ -1,6 +1,7 @@
 package bpipe.cmd
 
 import bpipe.BpipeArchive
+import bpipe.BpipeResource
 import bpipe.BpipeDB
 import bpipe.Runner
 import bpipe.Utils;
@@ -118,7 +119,7 @@ abstract class BpipeCommand {
      */
     @CompileStatic
     String getLastLocalPID() {
-        File pidFile = BpipeArchive.resolve(".bpipe/run.pid")
+        BpipeResource pidFile = BpipeArchive.resource(".bpipe/run.pid")
         if(!pidFile.exists()) {
             return "-1"
         }
@@ -128,13 +129,13 @@ abstract class BpipeCommand {
         return pid
     }
     
-    File getLastResultFile() {
+    BpipeResource getLastResultFile() {
         String pid = getLastLocalPID()
         getResultFile(pid)
     }
     
-    File getResultFile(String pid) {
-        File resultFile = BpipeArchive.resolve(".bpipe/results/${pid}.xml")
+    BpipeResource getResultFile(String pid) {
+        BpipeResource resultFile = BpipeArchive.resource(".bpipe/results/${pid}.xml")
         if(!resultFile.exists()) {
             out.println """
                 Error: no result file exists for the run requested.

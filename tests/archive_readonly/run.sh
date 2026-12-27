@@ -16,6 +16,10 @@ exists .bpipe.zip
 notexists .bpipe commandlog.txt
 grep -q "Archived" archive.out || err "Archive did not report archived files"
 
+# The archive should be a polyglot: SQLite database prefix followed by zip
+head -c 15 .bpipe.zip | grep -q "SQLite format 3" || err "Archive does not start with the SQLite database prefix"
+ARCHIVE_SHA=$(sha256sum .bpipe.zip | cut -d' ' -f1)
+
 # Read-only commands must work from the archive without restoring .bpipe
 bpipe history > history.out 2>&1 || err "bpipe history failed while archived"
 grep -q "test.groovy" history.out || err "History did not contain the pipeline run"
@@ -36,6 +40,7 @@ bpipe status > status.out 2>&1 || err "bpipe status failed while archived"
 grep -q "Pipeline Succeeded" status.out || err "Status did not show pipeline result"
 
 notexists .bpipe commandlog.txt
+[ "$(sha256sum .bpipe.zip | cut -d' ' -f1)" = "$ARCHIVE_SHA" ] || err "Read-only commands modified the archive file"
 
 # Modifying commands must be refused with the archived message
 bpipe run test.groovy test.txt > blocked.out 2>&1

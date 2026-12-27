@@ -31,10 +31,9 @@ import java.util.regex.Pattern
 @Log
 class Checker {
     
-    // Directory in which checks will be stored (archive-aware, so read-only
-    // commands can read checks from an extracted archive)
+    // Directory in which checks will be stored (only used when the analysis is active)
     static File getCheckDir() {
-        File dir = BpipeArchive.resolve(".bpipe/checks")
+        File dir = new File(".bpipe/checks")
         if(!dir.exists())
             dir.mkdirs()
         return dir

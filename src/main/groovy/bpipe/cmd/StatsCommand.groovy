@@ -34,6 +34,7 @@ import static org.fusesource.jansi.Ansi.Color.*
 import org.fusesource.jansi.AnsiConsole
 
 import bpipe.BpipeArchive
+import bpipe.BpipeResource
 import bpipe.Config
 import bpipe.Utils
 
@@ -56,9 +57,9 @@ class StatsCommand extends BpipeCommand {
         // hack: need to refactor out to be set in constructor
         this.out = out;
         
-        List<File> resultFiles
+        List<BpipeResource> resultFiles
         if(opts.all) {
-            resultFiles = BpipeArchive.resolve(".bpipe/results").listFiles()?.grep { it.name.endsWith('.xml') } ?: []
+            resultFiles = BpipeArchive.resource(".bpipe/results").listFiles()?.grep { it.name.endsWith('.xml') } ?: []
         }
         else {
             List<String> positional = (opts.arguments() ?: []) as List<String>
@@ -77,12 +78,12 @@ class StatsCommand extends BpipeCommand {
         }
         
         
-        List<GPathResult> doms = resultFiles.collect { 
+        List<GPathResult> doms = resultFiles.collect { BpipeResource r ->
             try {
-                new XmlSlurper().parse(it) 
+                new XmlSlurper().parseText(r.text)
             }
             catch(Exception e) {
-                out.println "WARNING: Could not read result file: " + it
+                out.println "WARNING: Could not read result file: " + r.path
                 return null
             }
         }.grep { it != null }

@@ -67,11 +67,17 @@ class CommandManager {
      * The location under which running command information will be stored
      */
     File commandDir
-    
+
     /**
      * The location under which completed command information will be stored
      */
     File completedDir
+
+    /**
+     * Path strings preserving custom command paths for resource lookup
+     */
+    String commandPathValue
+    String completedPathValue
     
     /**
      * Factory used to create executors
@@ -92,9 +98,11 @@ class CommandManager {
      * Create a command manager
      */
     CommandManager(String commandPath=DEFAULT_COMMAND_DIR, String completedPath=DEFAULT_EXECUTED_DIR) {
-         this.commandDir = BpipeArchive.resolve(commandPath)
-         this.completedDir = BpipeArchive.resolve(completedPath)
+         this.commandPathValue = commandPath
+         this.completedPathValue = completedPath
          if(!BpipeArchive.isArchived()) {
+             this.commandDir = new File(commandPath)
+             this.completedDir = new File(completedPath)
              this.commandDir.mkdirs()
              this.completedDir.mkdirs()
          }
@@ -399,19 +407,20 @@ class CommandManager {
     }
     
     Command readSavedCommand(String commandId) {
-        File commandFile = new File(completedDir, commandId)
+        BpipeResource commandFile = BpipeArchive.resource(
+            new File(completedDir ?: new File(completedPathValue), commandId).path)
         if(!commandFile.exists()) {
             log.info "No executed command file for $commandId exists: either it is still running or it never ran"
             return null
         }
         
         log.info "Loading command $commandId"
-        commandFile.withObjectInputStream { 
+        commandFile.withObjectInputStream { ObjectInputStream ois ->
             // First saved object is the CommandExecutor
-            it.readObject(); 
+            ois.readObject(); 
             
             // Second is the one we want, the command itself
-            it.readObject() 
+            ois.readObject() 
         }
     }
     
@@ -422,55 +431,56 @@ class CommandManager {
     public List<Command> getCommandsByStatus(List<CommandStatus> statusEnums) {
         
         List<Command> result = []
-        if(!commandDir.exists()) {
-            log.info "No commands directory exists"
-        }
-        
-        File executedDir = this.completedDir
+        BpipeResource executedDir = BpipeArchive.resource(
+            completedDir ? completedDir.path : completedPathValue)
+        BpipeResource runningDir = BpipeArchive.resource(
+            commandDir ? commandDir.path : commandPathValue)
         
         List<String> statuses = statusEnums == null ? null : statusEnums*.name()
-        [executedDir, commandDir].grep {it.exists()}*.eachFileMatch(~/[0-9]+/) { File f ->
-            log.info "Loading command info from $f.absolutePath"
-            CommandExecutor cmdExec
-            Command cmd
-            try {
-                f.withObjectInputStream { 
-                    cmdExec = it.readObject()
-                    String status
-                    try {
-                        status = cmdExec.status()
+        [executedDir, runningDir].grep { BpipeResource r -> r.exists() }.each { BpipeResource dir ->
+            dir.listFiles().grep { BpipeResource f -> f.name ==~ /[0-9]+/ }.each { BpipeResource f ->
+                log.info "Loading command info from ${f.path}"
+                CommandExecutor cmdExec
+                Command cmd
+                try {
+                    f.withObjectInputStream { ObjectInputStream ois ->
+                        cmdExec = ois.readObject()
+                        String status
+                        try {
+                            status = cmdExec.status()
+                        }
+                        catch(Exception e) {
+                            println "Status probe for command $cmdExec failed: $e"
+                        }
+                        
+                        try {
+                            cmd = ois.readObject()
+                        }
+                        catch(Exception e) {
+                            System.err.println "WARN: unable to read saved command $f: " + e.message
+                            return
+                        }
+                        
+                        // Update the status
+                        if(statuses == null || status in statuses) {
+                            cmd.status = CommandStatus.valueOf(status)
+                            result.add(cmd) 
+                        }
+                        else
+                            log.info "Skip command with status $status"
                     }
-                    catch(Exception e) {
-                        println "Status probe for command $cmdExec failed: $e"
-                    }
-                    
-                    try {
-                        cmd = it.readObject()
-                    }
-                    catch(Exception e) {
-                        System.err.println "WARN: unable to read saved command $f: " + e.message
-                        return
-                    }
-                    
-                    // Update the status
-                    if(statuses == null || status in statuses) {
-                        cmd.status = CommandStatus.valueOf(status)
-                        result.add(cmd) 
-                    }
-                    else
-                        log.info "Skip command with status $status"
                 }
-            }
-            catch(PipelineError e) {
-              System.err.println("Failed to read details for command $f.name: $cmdExec.\n\n${Utils.indent(e.message)}")
-            }
-            catch(InvalidClassException ice) {
-              log.severe("Error reading saved command state: old version of bpipe? $ice")
-              System.err.println("Error reading saved command state: old version of bpipe? $ice")
-            }
-            catch(Throwable t) {
-              System.err.println("An unexpected error occured while reading details for command $f.name : $cmdExec.\n\n${Utils.indent(t.message)}")
-              t.printStackTrace()
+                catch(PipelineError e) {
+                  System.err.println("Failed to read details for command $f.name: $cmdExec.\n\n${Utils.indent(e.message)}")
+                }
+                catch(InvalidClassException ice) {
+                  log.severe("Error reading saved command state: old version of bpipe? $ice")
+                  System.err.println("Error reading saved command state: old version of bpipe? $ice")
+                }
+                catch(Throwable t) {
+                  System.err.println("An unexpected error occured while reading details for command $f.name : $cmdExec.\n\n${Utils.indent(t.message)}")
+                  t.printStackTrace()
+                }
             }
         }
         return result

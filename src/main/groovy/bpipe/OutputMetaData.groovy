@@ -261,10 +261,23 @@ class OutputMetaData implements Serializable {
     
     void read(File f) {
         log.info "Reading property file $f"
-        
-        Properties p = new Properties();
+        Properties p = new Properties()
         new FileInputStream(f).withStream { p.load(it) }
-        
+        readProperties(p, f)
+    }
+
+    /**
+     * Read metadata from a resource that may either be a normal file or an
+     * archived zip entry.
+     */
+    void read(BpipeResource resource) {
+        log.info "Reading property file ${resource.path}"
+        Properties p = new Properties()
+        resource.withInputStream { InputStream ins -> p.load(ins) }
+        readProperties(p, resource.path)
+    }
+
+    private void readProperties(Properties p, Object source) {
         this.outputPath = p.outputPath
         
         if(p.inputs)
@@ -273,8 +286,8 @@ class OutputMetaData implements Serializable {
         this.cleaned = p.containsKey('cleaned')?Boolean.parseBoolean(p.cleaned) : false
         
         if(!p.outputFile)  {
-            log.warning("Error: output meta data property file $f is missing essential outputFile property")
-            System.err.println ("Error: output meta data property file $f is missing essential outputFile property")
+            log.warning("Error: output meta data property file $source is missing essential outputFile property")
+            System.err.println ("Error: output meta data property file $source is missing essential outputFile property")
             System.err.println ("Properties are: " + p)
             return 
         }
@@ -338,7 +351,6 @@ class OutputMetaData implements Serializable {
         this.stagedFrom = (p.stagedFrom && p.stagedFrom != 'null') ? p.stagedFrom : null
     }
     
-
     @CompileStatic
     private void initializeCanonicalPath(Properties p) {
         if(!p.containsKey("basePath") || (p["basePath"] != Runner.runDirectory)) {
@@ -385,7 +397,7 @@ class OutputMetaData implements Serializable {
      */
     File getPropertyFileForOutputFile(String outputFile) {
         
-        File outputsDir = BpipeArchive.resolve(OUTPUT_METADATA_DIR)
+        File outputsDir = new File(OUTPUT_METADATA_DIR)
         if(!outputsDir.exists()) 
             outputsDir.mkdirs()
             
@@ -450,6 +462,12 @@ class OutputMetaData implements Serializable {
     static OutputMetaData fromFile(File file) {
        OutputMetaData omd = new OutputMetaData()
        omd.read(file) 
+       return omd
+    }
+
+    static OutputMetaData fromResource(BpipeResource resource) {
+       OutputMetaData omd = new OutputMetaData()
+       omd.read(resource)
        return omd
     }
     

@@ -223,10 +223,13 @@ class Runner {
             System.exit(1)
         }
         
-        File db = BpipeArchive.resolve(".bpipe")
-        if(!db.exists())
-            if(!db.mkdir())
-                throw new RuntimeException("Bpipe was not able to make its database directory, .bpipe in the local folder.  Is this folder read-only?")
+        boolean archived = BpipeArchive.isArchived()
+        if(!archived) {
+            File db = new File(".bpipe")
+            if(!db.exists())
+                if(!db.mkdir())
+                    throw new RuntimeException("Bpipe was not able to make its database directory, .bpipe in the local folder.  Is this folder read-only?")
+        }
         
         String pid = resolvePID()
         
@@ -237,14 +240,21 @@ class Runner {
         // Read user config early to ensure it's available for BpipeDB
         readUserConfig()
         
-        if(BpipeArchive.isArchived())
+        if(archived)
             Config.config.eraseLogsOnExit = false
         
         // Initialize database directories after config is read
         CENTRAL_JOB_DIR = BpipeDB.getFile("jobs")
         COMPLETED_DIR = BpipeDB.getFile("completed")
         
-        File outputLog = BpipeArchive.resolve(".bpipe/logs/${pid}.log")
+        File outputLog
+        if(archived) {
+            outputLog = new File(System.getProperty("java.io.tmpdir"), "bpipe-readonly-${pid}.log")
+            outputLog.deleteOnExit()
+        }
+        else {
+            outputLog = new File(".bpipe/logs/${pid}.log")
+        }
         Config.config.outputLogPath = outputLog.path
         
         // println "Starting Runner at ${new Date()}..."
@@ -795,11 +805,21 @@ class Runner {
         def parentLog = log.getParent()
         parentLog.getHandlers().each { parentLog.removeHandler(it) }
         
-        File logFile = BpipeArchive.resolve(".bpipe/${logFileName}.log")
-        if(logFile.parentFile && !logFile.parentFile.exists())
-            logFile.parentFile.mkdirs()
-        if(logFile.exists()) {
-            logFile.delete()
+        File logFile
+        if(BpipeArchive.isArchived()) {
+            // Never write into the read-only analysis/archive directory
+            logFile = new File(System.getProperty("java.io.tmpdir"), "bpipe-readonly-${pid}-${logFileName}.log")
+            logFile.deleteOnExit()
+            if(logFile.exists())
+                logFile.delete()
+        }
+        else {
+            logFile = new File(".bpipe/${logFileName}.log")
+            if(logFile.parentFile && !logFile.parentFile.exists())
+                logFile.parentFile.mkdirs()
+            if(logFile.exists()) {
+                logFile.delete()
+            }
         }
         
         // The current log file
@@ -807,17 +827,19 @@ class Runner {
         fh.setFormatter(new BpipeLogFormatter())
         parentLog.addHandler(fh)
 
-        try {
-            // Another log file for history
-            File logsDir = BpipeArchive.resolve(".bpipe/logs")
-            logsDir.mkdirs()
-            File pidLogFile = BpipeArchive.resolve(".bpipe/logs/${pid}.${logFileName}.log")
-            Handler pidLog = pid == "tests" ? new ConsoleHandler() : new FileHandler(pidLogFile.path)
-            pidLog.setFormatter(new BpipeLogFormatter())
-            parentLog.addHandler(pidLog)
-        }
-        catch(Exception e) {
-            log.info "Error initializing logging: " + e
+        if(!BpipeArchive.isArchived()) {
+            try {
+                // Another log file for history
+                File logsDir = new File(".bpipe/logs")
+                logsDir.mkdirs()
+                File pidLogFile = new File(".bpipe/logs/${pid}.${logFileName}.log")
+                Handler pidLog = pid == "tests" ? new ConsoleHandler() : new FileHandler(pidLogFile.path)
+                pidLog.setFormatter(new BpipeLogFormatter())
+                parentLog.addHandler(pidLog)
+            }
+            catch(Exception e) {
+                log.info "Error initializing logging: " + e
+            }
         }
     
 		Properties p = System.properties
@@ -840,6 +862,8 @@ class Runner {
      * @return    process ID of our process
      */
     private static String resolvePID() {
+        if(BpipeArchive.isArchived())
+            return "command"
         // If we weren't given a host pid, assume we are running as a generic
         // command and just put the log files, etc, under this name
         String pid = "command"
@@ -1009,7 +1033,7 @@ class Runner {
                 return
             }
             
-            if(BpipeArchive.resolve(".bpipe/stopped/$pid").exists())
+            if(!BpipeArchive.isArchived() && new File(".bpipe/stopped/$pid").exists())
                 System.err.println "MSG: Bpipe stopped by stop command: " + new Date()
             else
                 System.err.println "ERROR: Abnormal termination - check bpipe and operating system has enough memory! (mode = $Config.config.mode)"
@@ -1035,7 +1059,7 @@ class Runner {
         }
             
         if(Config.config.eraseLogsOnExit && parentPid != null && !BpipeArchive.isArchived()) {
-            BpipeArchive.resolve(".bpipe/logs/${parentPid}.erase.log").text=""
+            new File(".bpipe/logs/${parentPid}.erase.log").text=""
         }
             
         if(cleanupRequired) {
