@@ -90,8 +90,24 @@ class SQLiteOutputMetaDataStore implements OutputMetaDataStore {
      * Path to the SQLite database file
      */
     String dbPath
+
+    /**
+     * Whether the store is opened read-only (used for archived analyses)
+     */
+    boolean readOnly = false
+
+    /**
+     * Optional explicit database path (used for archived analyses)
+     */
+    String dbPathOverride = null
     
     SQLiteOutputMetaDataStore() {
+        init()
+    }
+
+    SQLiteOutputMetaDataStore(String dbPath, boolean readOnly) {
+        this.dbPathOverride = dbPath
+        this.readOnly = readOnly
         init()
     }
     
@@ -103,18 +119,28 @@ class SQLiteOutputMetaDataStore implements OutputMetaDataStore {
         flushIntervalMs = (int)(Config.userConfig?.getOrDefault('outputMetaData', [:])?.flushIntervalMs ?: 200)
         batchSize = (int)(Config.userConfig?.getOrDefault('outputMetaData', [:])?.batchSize ?: 100)
         
-        File dbDir = new File(OutputMetaData.OUTPUT_METADATA_DIR)
-        if(!dbDir.exists()) {
-            dbDir.mkdirs()
+        if(dbPathOverride != null) {
+            dbPath = new File(dbPathOverride).absolutePath
+        }
+        else {
+            File dbDir = new File(OutputMetaData.OUTPUT_METADATA_DIR)
+            if(!dbDir.exists()) {
+                dbDir.mkdirs()
+            }
+            dbPath = new File(dbDir, "outputs.db").absolutePath
         }
         
-        dbPath = new File(dbDir, "outputs.db").absolutePath
-        
-        log.info "Opening SQLite metadata database at $dbPath"
-        db = Sql.newInstance("jdbc:sqlite:$dbPath", "org.sqlite.JDBC")
-        
-        initSchema()
-        startFlushThread()
+        log.info "Opening SQLite metadata database at $dbPath (readOnly=$readOnly)"
+        if(readOnly) {
+            org.sqlite.SQLiteConfig sqliteConfig = new org.sqlite.SQLiteConfig()
+            sqliteConfig.setReadOnly(true)
+            db = Sql.newInstance("jdbc:sqlite:$dbPath", sqliteConfig.toProperties(), "org.sqlite.JDBC")
+        }
+        else {
+            db = Sql.newInstance("jdbc:sqlite:$dbPath", "org.sqlite.JDBC")
+            initSchema()
+            startFlushThread()
+        }
     }
     
     /**
@@ -400,6 +426,8 @@ class SQLiteOutputMetaDataStore implements OutputMetaDataStore {
     
     @Override
     void flush() {
+        if(readOnly)
+            return
         log.info "Synchronously flushing SQLite write queue"
         // Drain the queue directly (synchronous write)
         List<OutputMetaData> remainder = []
@@ -413,12 +441,14 @@ class SQLiteOutputMetaDataStore implements OutputMetaDataStore {
     void close() {
         log.info "Closing SQLite metadata store"
         running = false
-        flushThread.interrupt()
-        try {
-            flushThread.join(5000)
-        }
-        catch(InterruptedException e) {
-            Thread.currentThread().interrupt()
+        if(flushThread != null) {
+            flushThread.interrupt()
+            try {
+                flushThread.join(5000)
+            }
+            catch(InterruptedException e) {
+                Thread.currentThread().interrupt()
+            }
         }
         // Final drain
         flush()

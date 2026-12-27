@@ -92,7 +92,7 @@ class StatusCommand extends BpipeCommand {
         }
         else {
             String pid = getLastLocalPID()
-            File resultFile = new File(".bpipe/results/${pid}.xml")
+            BpipeResource resultFile = BpipeArchive.resource(".bpipe/results/${pid}.xml")
             
             if(!resultFile.exists()) {
                 out.println """
@@ -103,7 +103,7 @@ class StatusCommand extends BpipeCommand {
                 System.exit(1)
             }
             
-            GPathResult dom = new XmlSlurper().parse(resultFile)
+            GPathResult dom = new XmlSlurper().parseText(resultFile.text)
             out.println(" " + (" Pipeline " + (dom.succeeded.text() == "true" ? "Succeeded" : "Failed")).center(Config.config.columns-2,"="))
             out.println(("| Started: " + dom.startDateTime.text()).padRight(Config.config.columns-1) + "|")
             out.println(("| Ended: " + dom.endDateTime.text()).padRight(Config.config.columns-1) + "|")

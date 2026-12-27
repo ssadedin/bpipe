@@ -1,5 +1,7 @@
 package bpipe.cmd
 
+import bpipe.BpipeArchive
+import bpipe.BpipeResource
 import bpipe.BpipeDB
 import bpipe.Runner
 import bpipe.Utils;
@@ -18,8 +20,6 @@ abstract class BpipeCommand {
     CliBuilder cli = new CliBuilder()
     
     OptionAccessor opts  
-    
-    File COMMAND_TMP = BpipeDB.getFile("commandtmp")
     
     String dir
     
@@ -55,16 +55,17 @@ abstract class BpipeCommand {
     
     void shellExecute(String exe, String directory) {
         
+        File commandTmp = BpipeDB.getFile("commandtmp")
         // Write the command to tmp directory
-        if(!COMMAND_TMP.exists())
-            COMMAND_TMP.mkdirs()
+        if(!commandTmp.exists())
+            commandTmp.mkdirs()
         
         String command = this.bpipeHome + "/bin/$exe $commandLine"
         if(args) {
             command = "$command " + args.collect { "'" + it + "'" }.join(" ")
         }
         
-        File tmpFile = new File(COMMAND_TMP, Utils.sha1(command) + ".sh")
+        File tmpFile = new File(commandTmp, Utils.sha1(command) + ".sh")
         log.info("Executing command [$command] via temp file $tmpFile in directory $directory")
         
         tmpFile.text = command + "\n"
@@ -118,7 +119,7 @@ abstract class BpipeCommand {
      */
     @CompileStatic
     String getLastLocalPID() {
-        File pidFile = new File(".bpipe/run.pid")
+        BpipeResource pidFile = BpipeArchive.resource(".bpipe/run.pid")
         if(!pidFile.exists()) {
             return "-1"
         }
@@ -128,13 +129,13 @@ abstract class BpipeCommand {
         return pid
     }
     
-    File getLastResultFile() {
+    BpipeResource getLastResultFile() {
         String pid = getLastLocalPID()
         getResultFile(pid)
     }
     
-    File getResultFile(String pid) {
-        File resultFile = new File(".bpipe/results/${pid}.xml")
+    BpipeResource getResultFile(String pid) {
+        BpipeResource resultFile = BpipeArchive.resource(".bpipe/results/${pid}.xml")
         if(!resultFile.exists()) {
             out.println """
                 Error: no result file exists for the run requested.
@@ -147,6 +148,9 @@ abstract class BpipeCommand {
     }
     
     boolean isRunning(String pid=null) {
+        
+        if(BpipeArchive.isArchived())
+            return false
         
         if(pid == null)
             pid = getLastLocalPID()

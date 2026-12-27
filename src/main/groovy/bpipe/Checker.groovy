@@ -31,11 +31,12 @@ import java.util.regex.Pattern
 @Log
 class Checker {
     
-    // Directory in which checks will be stored
-    final static File CHECK_DIR = new File(".bpipe/checks")
-    
-    static {
-        CHECK_DIR.mkdirs()
+    // Directory in which checks will be stored (only used when the analysis is active)
+    static File getCheckDir() {
+        File dir = new File(".bpipe/checks")
+        if(!dir.exists())
+            dir.mkdirs()
+        return dir
     }
     
     Closure checkClosure

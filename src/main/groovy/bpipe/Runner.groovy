@@ -42,7 +42,9 @@ import static org.fusesource.jansi.Ansi.Color.*
 
 import bpipe.agent.AgentRunner
 import bpipe.cmd.ArchiveCommand
+import bpipe.cmd.HistoryCommand
 import bpipe.cmd.PreallocateCommand
+import bpipe.cmd.UnarchiveCommand
 import bpipe.cmd.Stop;
 import bpipe.worx.WorxEventListener;
 
@@ -96,7 +98,8 @@ class Runner {
                    cleanup
                    query <file>
                    preallocate
-                   archive [--delete] <zip file path>
+                   archive
+                   unarchive
                    autoarchive
                    preserve
                    register <pipeline> <in1> <in2>...
@@ -180,10 +183,53 @@ class Runner {
             System.exit(1)
         }
         
-        def db = new File(".bpipe")
-        if(!db.exists())
-            if(!db.mkdir())
-                throw new RuntimeException("Bpipe was not able to make its database directory, .bpipe in the local folder.  Is this folder read-only?")
+        String mode = System.getProperty("bpipe.mode")
+        
+        // Commands that must run without creating or touching .bpipe, and
+        // which are the only commands allowed when the analysis is archived.
+        if(mode == "history") {
+            new HistoryCommand(args as List).run(System.out)
+            exit(0)
+        }
+        if(mode == "unarchive") {
+            PrintWriter commandOut = new PrintWriter(System.out, true)
+            try {
+                new UnarchiveCommand(args as List).run(commandOut)
+            }
+            catch(IllegalArgumentException e) {
+                System.out.println(e.message)
+                System.exit(1)
+            }
+            commandOut.flush()
+            exit(0)
+        }
+        if(mode == "archive" || mode == "autoarchive") {
+            Config.config["mode"] = mode
+            PrintWriter commandOut = new PrintWriter(System.out, true)
+            try {
+                new ArchiveCommand(args as List).run(commandOut)
+            }
+            catch(IllegalArgumentException e) {
+                System.out.println(e.message)
+                System.exit(1)
+            }
+            commandOut.flush()
+            exit(0)
+        }
+        
+        if(BpipeArchive.isArchived() &&
+           !(mode in ["query", "stats", "status", "jobs"])) {
+            println BpipeArchive.ARCHIVED_MESSAGE
+            System.exit(1)
+        }
+        
+        boolean archived = BpipeArchive.isArchived()
+        if(!archived) {
+            File db = new File(".bpipe")
+            if(!db.exists())
+                if(!db.mkdir())
+                    throw new RuntimeException("Bpipe was not able to make its database directory, .bpipe in the local folder.  Is this folder read-only?")
+        }
         
         String pid = resolvePID()
         
@@ -194,11 +240,22 @@ class Runner {
         // Read user config early to ensure it's available for BpipeDB
         readUserConfig()
         
+        if(archived)
+            Config.config.eraseLogsOnExit = false
+        
         // Initialize database directories after config is read
         CENTRAL_JOB_DIR = BpipeDB.getFile("jobs")
         COMPLETED_DIR = BpipeDB.getFile("completed")
         
-        Config.config.outputLogPath = ".bpipe/logs/${pid}.log"
+        File outputLog
+        if(archived) {
+            outputLog = new File(System.getProperty("java.io.tmpdir"), "bpipe-readonly-${pid}.log")
+            outputLog.deleteOnExit()
+        }
+        else {
+            outputLog = new File(".bpipe/logs/${pid}.log")
+        }
+        Config.config.outputLogPath = outputLog.path
         
         // println "Starting Runner at ${new Date()}..."
             
@@ -210,8 +267,6 @@ class Runner {
         // to be removed from the user's folder
 //        log.info "Adding shutdown hook"
         System.addShutdownHook(Runner.&shutdown)
-        
-        String mode = System.getProperty("bpipe.mode")
         
         
         if(mode == "agent")  {
@@ -251,20 +306,6 @@ class Runner {
             log.info("Mode is preallocate")
             Config.config["mode"] = mode
             new PreallocateCommand(args as List).run(System.out)
-            exit(0) 
-        }
-        else
-        if(mode == "archive")  {
-            log.info("Mode is archive")
-            Config.config["mode"] = mode
-            new ArchiveCommand(args as List).run(System.out)
-            exit(0) 
-        }
-        else
-        if(mode == "autoarchive")  {
-            log.info("Mode is autoarchive")
-            Config.config["mode"] = mode
-            new ArchiveCommand(['--delete'] + args.grep { String arg -> arg.startsWith('-') } + ['.bpipe.zip']).run(System.out)
             exit(0) 
         }
         else
@@ -764,9 +805,21 @@ class Runner {
         def parentLog = log.getParent()
         parentLog.getHandlers().each { parentLog.removeHandler(it) }
         
-        File logFile = new File(".bpipe/${logFileName}.log")
-        if(logFile.exists()) {
-            logFile.delete()
+        File logFile
+        if(BpipeArchive.isArchived()) {
+            // Never write into the read-only analysis/archive directory
+            logFile = new File(System.getProperty("java.io.tmpdir"), "bpipe-readonly-${pid}-${logFileName}.log")
+            logFile.deleteOnExit()
+            if(logFile.exists())
+                logFile.delete()
+        }
+        else {
+            logFile = new File(".bpipe/${logFileName}.log")
+            if(logFile.parentFile && !logFile.parentFile.exists())
+                logFile.parentFile.mkdirs()
+            if(logFile.exists()) {
+                logFile.delete()
+            }
         }
         
         // The current log file
@@ -774,15 +827,19 @@ class Runner {
         fh.setFormatter(new BpipeLogFormatter())
         parentLog.addHandler(fh)
 
-        try {
-            // Another log file for history
-            new File(".bpipe/logs").mkdirs()
-            Handler pidLog = pid == "tests" ? new ConsoleHandler() : new FileHandler(".bpipe/logs/${pid}.${logFileName}.log")
-            pidLog.setFormatter(new BpipeLogFormatter())
-            parentLog.addHandler(pidLog)
-        }
-        catch(Exception e) {
-            log.info "Error initializing logging: " + e
+        if(!BpipeArchive.isArchived()) {
+            try {
+                // Another log file for history
+                File logsDir = new File(".bpipe/logs")
+                logsDir.mkdirs()
+                File pidLogFile = new File(".bpipe/logs/${pid}.${logFileName}.log")
+                Handler pidLog = pid == "tests" ? new ConsoleHandler() : new FileHandler(pidLogFile.path)
+                pidLog.setFormatter(new BpipeLogFormatter())
+                parentLog.addHandler(pidLog)
+            }
+            catch(Exception e) {
+                log.info "Error initializing logging: " + e
+            }
         }
     
 		Properties p = System.properties
@@ -805,6 +862,8 @@ class Runner {
      * @return    process ID of our process
      */
     private static String resolvePID() {
+        if(BpipeArchive.isArchived())
+            return "command"
         // If we weren't given a host pid, assume we are running as a generic
         // command and just put the log files, etc, under this name
         String pid = "command"
@@ -974,7 +1033,7 @@ class Runner {
                 return
             }
             
-            if(new File(".bpipe/stopped/$pid").exists())
+            if(!BpipeArchive.isArchived() && new File(".bpipe/stopped/$pid").exists())
                 System.err.println "MSG: Bpipe stopped by stop command: " + new Date()
             else
                 System.err.println "ERROR: Abnormal termination - check bpipe and operating system has enough memory! (mode = $Config.config.mode)"
@@ -999,7 +1058,7 @@ class Runner {
             }
         }
             
-        if(Config.config.eraseLogsOnExit && parentPid != null) {
+        if(Config.config.eraseLogsOnExit && parentPid != null && !BpipeArchive.isArchived()) {
             new File(".bpipe/logs/${parentPid}.erase.log").text=""
         }
             

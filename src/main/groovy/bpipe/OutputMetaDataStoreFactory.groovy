@@ -54,6 +54,9 @@ class OutputMetaDataStoreFactory {
      * @return a configured, ready-to-use store
      */
     static OutputMetaDataStore create() {
+        if(BpipeArchive.isArchived())
+            return createArchivedStore()
+
         String backend = determineBackend()
         
         log.info "Creating output metadata store with backend: $backend"
@@ -82,6 +85,23 @@ class OutputMetaDataStoreFactory {
         return store
     }
     
+
+    /**
+     * Create a read-only store for an archived analysis.  The archive is
+     * queried in place: SQLite opens the prepended database directly (or a
+     * temporary copy of just outputs.db for legacy archives), and the property
+     * backend reads metadata entries directly from the zip.
+     */
+    private static OutputMetaDataStore createArchivedStore() {
+        log.info "Creating read-only archived output metadata store"
+        if(BpipeArchive.hasSqliteDatabase()) {
+            File dbFile = BpipeArchive.sqliteDatabaseFileForRead()
+            if(dbFile != null)
+                return new SQLiteOutputMetaDataStore(dbFile.absolutePath, true)
+        }
+        return new PropertyFileOutputMetaDataStore()
+    }
+
     /**
      * Determine which backend to use by reading config.
      * <p>
