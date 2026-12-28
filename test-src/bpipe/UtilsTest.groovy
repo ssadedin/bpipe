@@ -151,5 +151,15 @@ class UtilsTest {
 
        assert map.foo.bar.baz.hello == 'world'
     }
-    
+
+    @Test
+    void testCleanPath() {
+        assert Utils.cleanPath("./foo.txt") == "foo.txt"
+        assert Utils.cleanPath("foo.txt") == "foo.txt"
+        assert Utils.cleanPath("out/foo.txt") == "out/foo.txt"
+        
+        // A single character directory is not the same as ./ and must be preserved
+        assert Utils.cleanPath("o/foo.txt") == "o/foo.txt"
+        assert Utils.cleanPath("../foo.txt") == "../foo.txt"
+    }
 }

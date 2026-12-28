@@ -1548,7 +1548,9 @@ class Utils {
      */
     @CompileStatic
     static String cleanPath(Object value) {
-       return String.valueOf(value).replaceAll('^./','') 
+       // Note: the dot must be escaped - an unescaped '.' would strip *any* single character
+       // directory prefix (eg: output.dir = "o" turned "o/foo.csv" into "foo.csv")
+       return String.valueOf(value).replaceAll('^\\./','') 
     }
     
     @CompileStatic

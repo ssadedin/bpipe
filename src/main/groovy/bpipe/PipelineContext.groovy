@@ -790,16 +790,23 @@ class PipelineContext {
    @CompileStatic
    OutputResolver createOutputResolver(String alternateBaseOutput=null) {
        OutputResolver resolver = new OutputResolver(alternateBaseOutput)
+       boolean outputsAlreadyResolved = false
        if(resolver.out == null || resolver.out.isEmpty() || this.currentFileNameTransform) { // Output not set elsewhere, or set dynamically based on inputs
            resolver.resolveOutput()
        }
        else {
            log.info "Using previously set output: ${this.@output}"
+           outputsAlreadyResolved = true
        }
       
        resolver.setDefaultIfNull()
        
-       resolver.out = toOutputFolder(resolver.out)
+       // Outputs that were set explicitly (produce, output(...), outputTo, etc.) have already
+       // been placed in the correct folder by whatever set them. In particular produce() deliberately
+       // preserves a directory the user gave it (eg: produce("out/a.csv")), so re-applying
+       // toOutputFolder here would rebase it onto the stage output directory and lose that directory
+       if(!outputsAlreadyResolved)
+           resolver.out = toOutputFolder(resolver.out)
        resolver.baseOutput = toOutputFolder(resolver.baseOutput)[0]
        return resolver
    }
