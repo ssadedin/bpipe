@@ -1651,7 +1651,7 @@ public class Pipeline implements ResourceRequestor {
             String url = "http://hgdownload.soe.ucsc.edu/goldenPath/$ucscName/database/refGene.txt.gz"
             log.info "Downloading ensembl gene database from $url"
             println "MSG: Downloading genome from $url"
-            new URL(url).openStream().withStream { stream ->
+            openGenomeDownload(url).withStream { stream ->
                 RegionSet genome = RegionSet.index(stream, convertChromosomes) 
                 genome.name = name
                 new FileOutputStream(cachedGenome).withStream { outStream ->
@@ -1663,7 +1663,7 @@ public class Pipeline implements ResourceRequestor {
             url = "http://hgdownload.soe.ucsc.edu/goldenPath/$ucscName/database/chromInfo.txt.gz"
             log.info "Downloading chromosome sizes from $url"
             println "MSG: Downloading chromosome sizes from $url"
-            new GZIPInputStream(new URL(url).openStream()).withStream { stream ->
+            new GZIPInputStream(openGenomeDownload(url)).withStream { stream ->
                 chromFile.withOutputStream { outStream ->
                     outStream << stream
                 }
@@ -1679,6 +1679,68 @@ public class Pipeline implements ResourceRequestor {
         Pipeline.defaultGenome = name
     }
     
+    /**
+     * Open a gzipped genome resource from UCSC, verifying that what comes back really
+     * is gzip data.
+     * <p>
+     * A bare <code>new URL(url).openStream()</code> is not good enough here: HttpURLConnection
+     * will not follow a redirect that changes protocol (http -> https), and it hands back the
+     * body of 3xx responses and of any "friendly" block / rate-limit page served with a 200
+     * as if it were the file. All of those then surface as an opaque
+     * "Not in GZIP format" from GZIPInputStream, with no clue as to what the server actually
+     * said. So redirects are followed explicitly (bounded), the status is checked, and the
+     * first bytes are tested for the gzip magic number; on failure the error reports the
+     * status, content type, final URL and the start of the body.
+     *
+     * @return  a stream positioned at the start of the (still compressed) gzip data
+     */
+    static InputStream openGenomeDownload(String url) {
+        String current = url
+        for(int hop=0; hop<5; ++hop) {
+            HttpURLConnection conn = (HttpURLConnection)new URL(current).openConnection()
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 30000
+            conn.readTimeout = 120000
+            // Default Java user agents are a common target for bot filtering
+            conn.setRequestProperty('User-Agent', "Bpipe/${Runner.version ?: 'dev'} (+https://github.com/ssadedin/bpipe)")
+
+            int status = conn.responseCode
+            if(status in [301, 302, 303, 307, 308]) {
+                String location = conn.getHeaderField('Location')
+                conn.disconnect()
+                if(!location)
+                    throw new IOException("Download of $url failed: HTTP $status redirect from $current had no Location header")
+                current = new URL(new URL(current), location).toString()
+                log.info "Genome download redirected ($status) to $current"
+                continue
+            }
+
+            InputStream body = new BufferedInputStream(status >= 400 ? (conn.errorStream ?: new ByteArrayInputStream(new byte[0])) : conn.inputStream)
+            body.mark(512)
+            byte [] head = new byte[512]
+            int n = 0
+            int r
+            while(n < head.length && (r = body.read(head, n, head.length - n)) > 0)
+                n += r
+
+            boolean isGzip = n >= 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b
+            if(status == 200 && isGzip) {
+                body.reset()
+                return body
+            }
+
+            body.close()
+            String snippet = new String(head, 0, n, 'ISO-8859-1').replaceAll(/[^\x20-\x7e\n]/, '.').trim()
+            if(snippet.size() > 300)
+                snippet = snippet.substring(0, 300) + '...'
+            throw new IOException(
+                "Download of $url did not return gzip data " +
+                "(HTTP $status, Content-Type: ${conn.contentType}, final URL: $current). " +
+                "Start of response: " + (snippet ?: '<empty>'))
+        }
+        throw new IOException("Download of $url failed: too many redirects (last: $current)")
+    }
+
     /**
      * Load a genome from the given file, which should be a serialized RegionSet object.
      * 

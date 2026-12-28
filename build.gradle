@@ -262,12 +262,16 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
  *   testPrefixes  - include tests whose names start with any listed prefix (empty = all)
  *   excludePrefixes - exclude tests whose names start with any listed prefix (used for Misc group)
  *   nameFilter    - additional substring filter, set via -Pe2eFilter=<name>
+ *   excludeNames  - exact test names to skip, set via -Pe2eExclude=a,b,c. Used by CI to
+ *                   leave out tests that depend on external services (e.g. chr_region
+ *                   downloads from UCSC); skipped names are logged, not silently dropped.
  */
 class BpipeE2ETest extends DefaultTask {
 
     @Internal List<String> testPrefixes = []
     @Internal List<String> excludePrefixes = []
     @Internal String nameFilter = ''
+    @Internal List<String> excludeNames = []
 
     /** Maximum number of tests to run in parallel. Default 1 (sequential).
      *  Set via -Pe2eParallel=N on the command line. */
@@ -294,6 +298,13 @@ class BpipeE2ETest extends DefaultTask {
 
         if (nameFilter) {
             testDirs = testDirs.findAll { it.name.contains(nameFilter) }
+        }
+
+        if (excludeNames) {
+            def skipped = testDirs.findAll { it.name in excludeNames }
+            testDirs = testDirs - skipped
+            if (skipped)
+                logger.lifecycle("Excluding e2e test(s) via -Pe2eExclude: ${skipped*.name.join(', ')}")
         }
 
         if (testDirs.isEmpty()) {
@@ -813,6 +824,7 @@ def e2eTestGroups = [
 ]
 
 def e2eParallelism = Integer.parseInt(project.findProperty('e2eParallel') ?: '1')
+def e2eExcludeNames = ((project.findProperty('e2eExclude') ?: '') as String).tokenize(',')*.trim().findAll()
 
 tasks.register('e2eTest', BpipeE2ETest) {
     group = 'verification'
@@ -820,6 +832,7 @@ tasks.register('e2eTest', BpipeE2ETest) {
     dependsOn stage
     nameFilter = project.findProperty('e2eFilter') ?: ''
     maxParallel = e2eParallelism
+    excludeNames = e2eExcludeNames
 }
 
 e2eTestGroups.each { groupName, prefixes ->
@@ -829,6 +842,7 @@ e2eTestGroups.each { groupName, prefixes ->
         dependsOn stage
         testPrefixes = prefixes
         maxParallel = e2eParallelism
+        excludeNames = e2eExcludeNames
     }
 }
 
@@ -838,6 +852,7 @@ tasks.register('e2eTestMisc', BpipeE2ETest) {
     dependsOn stage
     excludePrefixes = e2eTestGroups.values().flatten() as List
     maxParallel = e2eParallelism
+    excludeNames = e2eExcludeNames
 }
 
 wrapper {
