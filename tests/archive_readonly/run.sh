@@ -16,8 +16,18 @@ with open(path, 'w') as f:
         f.write(f"tail-test-line-{i:05d} " + ("x" * 400) + "\n")
 PY
 
-# Record the original archived state so we can verify exact restoration
-find .bpipe -type f -printf '%P\t%s\t%T@\n' | sort > before.timestamps
+# Record the original archived state so we can verify exact restoration.
+#
+# Timestamps are compared to microsecond precision: the archive stores full
+# nanoseconds, but on JDK < 15 Files.setLastModifiedTime is implemented with
+# utimes(2) on Linux, which truncates to microseconds (JDK-8181493). CI runs on
+# JDK 11, so demanding nanosecond equality fails there even though restoration
+# is otherwise exact. Truncate textually (not via float maths) to avoid rounding.
+record_timestamps() {
+    find .bpipe -type f -printf '%P\t%s\t%T@\n' | sort | \
+        awk -F'\t' 'BEGIN{OFS="\t"} { split($3, t, "."); $3 = t[1] "." substr(t[2] "000000", 1, 6); print }'
+}
+record_timestamps > before.timestamps
 sha256sum $(find .bpipe -type f | sort) > before.hashes
 cp commandlog.txt before.commandlog
 
@@ -93,7 +103,7 @@ exists .bpipe commandlog.txt
 notexists .bpipe.zip .bpipe_tails
 cmp commandlog.txt before.commandlog || err "commandlog.txt was not restored exactly"
 
-find .bpipe -type f -printf '%P\t%s\t%T@\n' | sort > after.timestamps
+record_timestamps > after.timestamps
 sha256sum $(find .bpipe -type f | sort) > after.hashes
 diff -u before.timestamps after.timestamps || err ".bpipe file timestamps were not restored exactly"
 diff -u before.hashes after.hashes || err ".bpipe file contents were not restored exactly"
