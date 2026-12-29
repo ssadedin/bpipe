@@ -804,6 +804,27 @@ class Utils {
        return newOutputs
     }
     
+    /**
+     * Return the string to place in front of a file name to put it in the given directory.
+     * <p>
+     * The current directory ("." or "./") needs no prefix, and any other directory has
+     * exactly one trailing slash, so that joining never produces a path such as ".//name",
+     * which {@link #cleanPath(Object)} would then turn into the absolute path "/name".
+     *
+     * @param dir   directory name, as given by the user (eg: via <code>output.dir</code>)
+     */
+    @CompileStatic
+    static String dirPrefix(String dir) {
+        String result = dir
+        while(result.size()>1 && result.endsWith("/"))
+            result = result.substring(0,result.size()-1)
+
+        if(result == ".")
+            return ""
+
+        return result.endsWith("/") ? result : result + "/"
+    }
+
     @CompileStatic
     static def fileToDir(def fileLike, String dir, boolean create=true) {
         
@@ -813,17 +834,17 @@ class Utils {
                targetDirFile.mkdirs()
        }
         
-       String fileLikePrefix = dir == "." ? "" : dir + "/" 
-         
+       String fileLikePrefix = dirPrefix(dir)
+
        Class type = fileLike.class
-       
+
        String fileLikeString = fileLike.toString()
-       if(fileLikeString.contains("/") && fileLikeString.contains("*")) 
+       if(fileLikeString.contains("/") && fileLikeString.contains("*"))
            return fileLike
        else
        if(fileLike instanceof PipelineFile) {
            PipelineFile pf = (PipelineFile)fileLike
-           String newPath = dir == "." ? pf.name : dir + '/' + pf.name
+           String newPath = fileLikePrefix + pf.name
            return pf.newName(newPath)
        }
        else
