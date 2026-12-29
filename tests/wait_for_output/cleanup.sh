@@ -1,1 +1,1 @@
-rm -f foo.txt
+rm -f foo.txt foo.txt.tmp
