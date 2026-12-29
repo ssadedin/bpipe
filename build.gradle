@@ -859,3 +859,114 @@ wrapper {
     gradleVersion = '5.2.1'
 }
 
+
+// ---------------------------------------------------------------------------
+// Documentation web site (replaces the old scripts/update_docs.sh)
+//
+//   ./gradlew docs          build the mkdocs site into build/docs/site
+//   ./gradlew docsTarball   ... and package it as build/docs/bpipedocs.tar.gz
+//   ./gradlew publishDocs   ... and unpack it on the docs web server over ssh
+//
+// The toolchain is fully self-contained: a pinned uv binary is downloaded into the Gradle
+// user home (so it survives `clean`), and uv in turn fetches a managed Python and a pinned
+// mkdocs into its own cache. Nothing from the local Python / conda installation is used:
+// UV_PYTHON_PREFERENCE=only-managed stops uv from picking up a (possibly broken) python
+// that happens to be on the PATH. Only the built-in `mkdocs` theme is used, so mkdocs
+// itself is the only package required.
+//
+// publishDocs streams the tarball to `tar` on the server (no staging copy is left in the
+// remote home directory). Override the destination with
+//   -PdocsPublishHost=user@host -PdocsPublishDir=/path/on/server
+// (not "docsDir": that name is a built-in Gradle project property, build/docs, which
+// findProperty would return instead of falling back to the default below)
+// ---------------------------------------------------------------------------
+
+def DOCS_UV_VERSION = '0.14.0'
+def DOCS_MKDOCS_VERSION = '1.6.1'
+def DOCS_PYTHON_VERSION = '3.12'
+
+def docsUvDir = new File(gradle.gradleUserHomeDir, "bpipe-tools/uv-${DOCS_UV_VERSION}")
+def docsUvExe = new File(docsUvDir, 'uv')
+
+tasks.register('bootstrapUv') {
+    group = 'documentation'
+    description = "Download uv ${DOCS_UV_VERSION} (used to run mkdocs) unless already present"
+    outputs.file(docsUvExe)
+    onlyIf { !docsUvExe.canExecute() }
+    doLast {
+        String os = System.getProperty('os.name').toLowerCase()
+        String arch = System.getProperty('os.arch').toLowerCase()
+        String cpu = (arch in ['aarch64', 'arm64']) ? 'aarch64' : (arch in ['amd64', 'x86_64']) ? 'x86_64' : null
+        String platform = os.contains('mac') ? 'apple-darwin' : os.contains('linux') ? 'unknown-linux-gnu' : null
+        if(!cpu || !platform)
+            throw new GradleException("No uv download configured for $os/$arch: install uv and copy it to $docsUvExe")
+
+        String triple = "${cpu}-${platform}"
+        String url = "https://github.com/astral-sh/uv/releases/download/${DOCS_UV_VERSION}/uv-${triple}.tar.gz"
+        logger.lifecycle("Downloading $url")
+
+        File tarball = new File(temporaryDir, "uv-${triple}.tar.gz")
+        new URL(url).withInputStream { ins -> tarball.withOutputStream { it << ins } }
+
+        // The archive holds uv-<triple>/{uv,uvx}: flatten into docsUvDir
+        project.copy {
+            from(project.tarTree(project.resources.gzip(tarball))) {
+                include '*/uv', '*/uvx'
+                eachFile { it.path = it.name }
+            }
+            into docsUvDir
+            includeEmptyDirs = false
+        }
+        docsUvExe.setExecutable(true)
+        new File(docsUvDir, 'uvx').setExecutable(true)
+    }
+}
+
+tasks.register('docs', Exec) {
+    group = 'documentation'
+    description = "Build the documentation site with mkdocs ${DOCS_MKDOCS_VERSION} into build/docs/site"
+    dependsOn 'bootstrapUv'
+
+    def siteDir = layout.buildDirectory.dir('docs/site')
+    inputs.dir('docs')
+    inputs.file('mkdocs.yml')
+    inputs.file('README.md') // docs/index.md is a symlink to it
+    outputs.dir(siteDir)
+
+    environment 'UV_PYTHON_PREFERENCE', 'only-managed'
+    executable docsUvExe
+    args 'tool', 'run',
+         '--python', DOCS_PYTHON_VERSION,
+         '--from', "mkdocs==${DOCS_MKDOCS_VERSION}",
+         'mkdocs', 'build', '--clean',
+         '--config-file', file('mkdocs.yml').absolutePath,
+         '--site-dir', siteDir.get().asFile.absolutePath
+}
+
+tasks.register('docsTarball', Tar) {
+    group = 'documentation'
+    description = 'Package the built documentation site as build/docs/bpipedocs.tar.gz'
+    from tasks.named('docs')
+    archiveFileName = 'bpipedocs.tar.gz'
+    destinationDirectory = layout.buildDirectory.dir('docs')
+    compression = Compression.GZIP
+}
+
+tasks.register('publishDocs', Exec) {
+    group = 'documentation'
+    description = 'Build the docs and unpack them on the docs web server (-PdocsPublishHost, -PdocsPublishDir)'
+    dependsOn 'docsTarball'
+
+    def host = project.findProperty('docsPublishHost') ?: 'ssadedin@docs.bpipe.org'
+    def remoteDir = project.findProperty('docsPublishDir') ?: '/var/www/docs.bpipe.org'
+
+    // Always run: the point is the side effect on the server
+    outputs.upToDateWhen { false }
+
+    commandLine 'ssh', host, "cd '${remoteDir}' && tar --overwrite -xzf -"
+    doFirst {
+        File tarball = tasks.named('docsTarball').get().archiveFile.get().asFile
+        logger.lifecycle("Publishing ${tarball} (${tarball.length().intdiv(1024)} KB) to ${host}:${remoteDir}")
+        standardInput = new FileInputStream(tarball)
+    }
+}

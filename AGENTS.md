@@ -41,6 +41,8 @@ After changing JDKs, kill stale daemons:
 ./gradlew stage       # ~35s: classes + shadow jar + build/stage/bpipe-<VERSION>. Needed ONCE before any run
 ./gradlew dist        # stage + zip
 ./gradlew test        # unit tests (JUnit 4, from test-src/)
+./gradlew docs        # mkdocs site -> build/docs/site (self-bootstraps pinned uv + Python + mkdocs)
+./gradlew publishDocs # build, package and unpack on docs.bpipe.org over ssh (-PdocsPublishHost, -PdocsPublishDir)
 ```
 
 `./gradlew stage` is a prerequisite even for hand-run tests: `bin/bpipe` launches via

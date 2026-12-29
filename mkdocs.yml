@@ -30,7 +30,6 @@ nav:
   - Forward: Language/Forward.md
   - From: Language/From.md
   - Glob: Language/Glob.md
-  - Grep: Language/Grep.md
   - Load: Language/Load.md
   - Merge Point Operator: Language/MergePoints.md
   - Multi: Language/Multi.md

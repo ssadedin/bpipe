@@ -4,7 +4,7 @@ Welcome to Bpipe  ![Tests](https://github.com/ssadedin/bpipe/actions/workflows/c
 Bpipe provides a platform for running data analytic workflows that consist of a series of processing stages - known as 'pipelines'. Bpipe has special features to help with
 specific challenges in Bioinformatics and computational biology.
 
-* August 2026 - New! [Bpipe 0.9.14](https://github.com/ssadedin/bpipe/releases/tag/0.9.14) released!
+* August 2026 - New! [Bpipe 0.9.15](https://github.com/ssadedin/bpipe/releases/tag/0.9.15) released!
 * [Documentation](https://docs.bpipe.org)
 * [Mailing List](https://groups.google.com/forum/#!forum/bpipe-discuss) (Google Group)
 
@@ -39,6 +39,10 @@ you can get:
   * **Audit Trail** - keeps a journal of exactly which commands executed, when and what their inputs and outputs were.
   * **Integration with Compute Providers** - pure Bpipe scripts can run unchanged whether locally, on
   your server, or in cloud or traditional HPC back ends such as Torque, SLURM GridEngine or others.
+  * **AI Ready** - Bpipe ships with a pre-made [skill](https://github.com/ssadedin/bpipe/blob/master/docs/agents/skills/bpipe-stages/SKILL.md) ready
+    to help write your pipelines. Bpipe also supports dedicated commands to help agents test pipeline stages through
+    standalone stage exection and stubbing features. With an appropriately tooled VM, you can largely automate
+    your pipeline development.
   * **Deep Integretation Options** - Bpipe integrates well with other systems: receive alerts to tell you when your pipeline finishes or even as each stage completes, call REST APIs, send messages to queueing systems and easily use any type of integration available within the Java ecosystem.
   * See how Bpipe compares to [similar tools](https://docs.bpipe.org/Overview/ComparisonToWorkflowTools/)
 
