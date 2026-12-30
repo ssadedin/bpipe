@@ -2334,7 +2334,12 @@ public class Pipeline implements ResourceRequestor {
 
         CliBuilder cli = new CliBuilder(
             usage:'bpipe run <bpipe options> ' + scriptName + ' <pipeline options> <input files>\n',
-            width: Config.config.columns)
+            width: Config.config.columns,
+
+            // By default CliBuilder silently stops parsing at the first option it doesn't know, so
+            // a mistyped option would cause all the options after it to be ignored and treated as
+            // input files (or misreported as missing). Fail on the unknown option itself instead.
+            stopAtNonOption: false)
         cli.with(c)
         
         OptionAccessor opts = cli.parse(Runner.binding.variables.args)

@@ -34,6 +34,15 @@ variable with properties named after the options.
 If a required option is not provided, a usage message with a description of the options will
 be printed.
 
+If an option is given that is not defined in the `options` statement, Bpipe reports the unrecognized
+option along with the usage message, and exits without running the pipeline. Options may be placed before 
+or after input files. To pass an argument that starts with `-` without it being interpreted as an option, 
+place it after `--`:
+
+```
+bpipe run test.groovy -foo 1 -- -oddly-named-file.txt
+```
+
 ### Examples
 
 **Require foo parameter to run the pipeline**
