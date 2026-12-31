@@ -67,6 +67,19 @@ An example of a run command could look like this:
     }
 ```
 
+### Sharing a Queue Between Agents
+
+More than one agent can listen to the same ActiveMQ queue. Each agent only takes a message from the
+queue when it has capacity to run it (see `-n` above), so messages that are waiting remain available to
+other agents. To achieve this, Bpipe sets the ActiveMQ queue prefetch to 0, instead of 
+the ActiveMQ default of 1000. 
+
+If you need a different value, set it in the `brokerURL`:
+
+```
+    brokerURL='tcp://activemq.server.com:61616?jms.prefetchPolicy.queuePrefetch=10'
+```
+
 ## Transforming Inbound Messages 
 
 If you need to have Bpipe respond to messages that are not in this format, you

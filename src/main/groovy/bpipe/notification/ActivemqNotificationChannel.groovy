@@ -55,7 +55,17 @@ class ActivemqNotificationChannel extends JMSNotificationChannel {
             throw new PipelineError("ActiveMQ configuration is missing required key 'brokerURL'")
             
            
-        def connectionFactory = new ActiveMQConnectionFactory(brokerURL: config.brokerURL)
+        def connectionFactory = new ActiveMQConnectionFactory()
+
+        // By default ActiveMQ assigns up to 1000 messages to a consumer ahead of it asking for them. For
+        // the Bpipe agent, each message can launch a pipeline that runs for hours, so that would leave messages
+        // stuck behind a busy agent while other agents sharing the queue sit idle. With zero prefetch, 
+        // a message leaves the queue only when it is explicitly requested. 
+        connectionFactory.prefetchPolicy.queuePrefetch = 0
+
+        // Must be set after the prefetch: options in the URL are applied when it is set, so this 
+        // order lets users override the default using jms.prefetchPolicy.queuePrefetch
+        connectionFactory.brokerURL = config.brokerURL
         
         def taskRunnerFactory = 
             new TaskRunnerFactory("ActiveMQ Session Task", ThreadPriorities.INBOUND_CLIENT_SESSION, false, 1000, false, 4)
