@@ -15,6 +15,8 @@ changes the command to use the staged files, and returns the outputs to their no
 command succeeds. Your pipeline script does not need to change, and other stages do not need to know 
 that staging was used.
 
+To replace commands with output files that you provide, for testing, see [Stub Outputs](StubOutputs.md).
+
 ## Using Scratch Storage on the Compute Node
 
 Define a staging area in the `stagingAreas` section of your `bpipe.config` file, then refer to it by 
@@ -178,7 +180,7 @@ a command that has outputs.
 Credentials are needed in two places:
 
 - **Bpipe** uses the `profile` of the staging area if there is one, otherwise the top level `accessKey` and 
-  `accessSecret` settings, otherwise the standard AWS sources (environment variables, your default 
+  `accessSecret` settings (which may be URLs, see [AWS](AWS.md)), otherwise the standard AWS sources (environment variables, your default 
   profile, or the role of the instance Bpipe runs on). Note that a `profile` configured for the AWSEC2 
   executor is not used: set it in the staging area as well.
 - **Commands**, and the `aws` tool that uploads their outputs, use the credentials of the 
