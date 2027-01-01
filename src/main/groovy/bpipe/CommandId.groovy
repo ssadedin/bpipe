@@ -31,8 +31,6 @@ import static java.nio.file.StandardOpenOption.*
 
 import java.nio.ByteBuffer
 
-import static java.nio.channels.AsynchronousFileChannel.*
-
 import groovy.transform.CompileStatic
 import groovy.util.logging.Log;
 
@@ -49,80 +47,153 @@ import groovy.util.logging.Log;
 @CompileStatic
 class CommandId {
     
-    private static int lastCommandId = -1 
+    /**
+     * Longest time to wait for the last id to be saved when Bpipe exits
+     */
+    private final static long MAX_FLUSH_WAIT_MS = 5000
     
     /**
      * File where the job id is stored
      */
     private final static File commandIdFile = new File(".bpipe/commandid") 
     
-    private static AsynchronousFileChannel fileChannel = openChannel()
+    private final static CommandId instance = new CommandId(commandIdFile)
     
+    private final File file
     
-    static AsynchronousFileChannel openChannel() {
-        AsynchronousFileChannel.open(commandIdFile.toPath(), WRITE, CREATE);
-    }
+    private int lastCommandId = -1 
     
-    static CompletionHandler completionHandler = new CompletionHandler() {
-        @Override
-        public void failed(Throwable exc, Object attachment) {
-            log.warning "Failed to save command id ($exc)"
-            if(fileChannel.isOpen()) {
-                try {
-                    fileChannel.close() 
-                } catch (Exception e) {
-                    System.err.println("WARNING: Failed to re-open command id channel: $e")
-                }
-            }
-            fileChannel = openChannel()
-        }
-
-        @Override
-        public void completed(Object result, Object attachment) {
-//            println "saved command id $attachment"
-        }
+    /**
+     * Opened when the first id is saved
+     */
+    private AsynchronousFileChannel fileChannel
+    
+    /**
+     * The newest id that is not saved yet, or null if there is none
+     */
+    private String unsavedId
+    
+    /**
+     * True while an id is being written
+     */
+    private boolean writing = false
+    
+    CommandId(File file) {
+        this.file = file
     }
     
     /**
      * Returns a newly allocated job id that will not be reused in this instance of Bpipe
      * @return
      */
-    static synchronized String newId() {
+    static String newId() {
+        instance.allocate()
+    }
+    
+    /**
+     * Wait until the last id allocated is saved, so that the next run does not allocate it again
+     */
+    static void flush() {
+        instance.waitUntilSaved()
+    }
+    
+    synchronized String allocate() {
         
-        if(lastCommandId < 0) {
-            if(!commandIdFile.exists()) {
-                lastCommandId = 0
-            }
-            else
-			try {
-	            lastCommandId = Integer.parseInt(commandIdFile.text)
-			}
-			catch(Exception e) {
-				log.warning("Failed to parse command id text: [" + commandIdFile.text + "]")
-				
-				// Could do better than this: scan directory for old commands? This should
-				// be a very rare condition however.
-                commandIdFile << "0"
-			}
-        }
+        if(lastCommandId < 0)
+            lastCommandId = readLastId()
         
         ++lastCommandId
         
-        
-//        println "save command $lastCommandId"
-//        commandIdFile.text = String.valueOf(lastCommandId)
-        
         final String id = String.valueOf(lastCommandId)
-        
-        writeId(id)
-        
+        unsavedId = id
+        if(!writing)
+            writeUnsavedId()
         return id
     }
+    
+    /**
+     * @return  the last id allocated by an earlier run, or -1 if there is none
+     */
+    private int readLastId() {
+        if(!file.exists())
+            return -1
 
-    private static writeId(String id) {
-        final ByteBuffer buffer = ByteBuffer.allocate(32);
-        buffer.put(id.getBytes());
-        buffer.flip();
-        fileChannel.write(buffer,0, buffer, completionHandler)
+        String text = file.text.trim()
+        if(text.isEmpty())
+            return -1
+
+        try {
+            return Integer.parseInt(text)
+        }
+        catch(NumberFormatException e) {
+            // Could do better than this: scan directory for old commands? This should
+            // be a very rare condition however.
+            log.warning("Failed to parse command id text: [$text]")
+            return -1
+        }
+    }
+
+    /**
+     * Start saving the newest id, if it is not saved yet.
+     * <p>
+     * Ids are saved asynchronously, so that commands do not have to wait for slow file systems.
+     * Only one is written at a time, because writes that overlap can complete in any order: if
+     * an older id were saved last, the next run would allocate ids that are already used. Ids
+     * allocated during a write are saved together when it completes, by writing the newest.
+     */
+    private synchronized void writeUnsavedId() {
+        
+        final String id = unsavedId
+        unsavedId = null
+        writing = id != null
+        if(!writing) {
+            this.notifyAll()
+            return
+        }
+        
+        try {
+            if(fileChannel == null || !fileChannel.isOpen())
+                fileChannel = AsynchronousFileChannel.open(file.toPath(), WRITE, CREATE)
+            fileChannel.write(ByteBuffer.wrap(id.getBytes()), 0L, id, saveHandler)
+        }
+        catch(Exception e) {
+            saveFailed(id, e)
+        }
+    }
+    
+    private final CompletionHandler<Integer,String> saveHandler = new CompletionHandler<Integer,String>() {
+        @Override
+        public void completed(Integer result, String id) {
+            writeUnsavedId()
+        }
+
+        @Override
+        public void failed(Throwable exc, String id) {
+            saveFailed(id, exc)
+        }
+    }
+    
+    private synchronized void saveFailed(String id, Throwable exc) {
+        log.warning "Failed to save command id $id ($exc)"
+        try {
+            fileChannel?.close() // reopened by the next write
+        }
+        catch(Exception e) {
+            log.warning "Failed to close command id file: $e"
+        }
+        fileChannel = null
+        writeUnsavedId()
+    }
+    
+    synchronized void waitUntilSaved() {
+        final long deadlineMs = System.currentTimeMillis() + MAX_FLUSH_WAIT_MS
+        while(writing) {
+            long remainingMs = deadlineMs - System.currentTimeMillis()
+            if(remainingMs <= 0) {
+                log.warning "Last command id was not saved within $MAX_FLUSH_WAIT_MS ms"
+                return
+            }
+            this.wait(remainingMs)
+        }
     }
 }

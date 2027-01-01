@@ -1020,6 +1020,8 @@ class Runner {
         
         ExecutorPool.shutdownAll()
         
+        CommandId.flush()
+        
         Poller.theInstance.executor.shutdown()
             
         // The normalShutdown flag is set to false by default, and only set to true

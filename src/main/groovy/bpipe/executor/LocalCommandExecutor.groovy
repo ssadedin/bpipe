@@ -118,6 +118,7 @@ class LocalCommandExecutor implements CommandExecutor, ForwardHost {
       this.id = command.id.toInteger()
       this.jobDir = ".bpipe/commandtmp/$id"
       new File(jobDir).mkdirs()
+      deleteOldFiles()
       
       File cmdScript = new File(jobDir, CMD_FILENAME)
       if(cmd != null) {
@@ -193,6 +194,27 @@ class LocalCommandExecutor implements CommandExecutor, ForwardHost {
       
       while(!process) 
         Thread.sleep(100)
+    }
+    
+    /**
+     * Delete files left by an earlier command with the same id, if there was one (eg: the last id
+     * was not saved because Bpipe was killed). Otherwise this command could be given the exit
+     * code or pid of the old one, and its output would not be shown, as forwarding starts from
+     * the end of a file that already exists.
+     */
+    @CompileStatic
+    private void deleteOldFiles() {
+        for(File old in [
+            new File(jobDir, CMD_OUT_FILENAME),
+            new File(jobDir, CMD_ERR_FILENAME),
+            new File(jobDir, CMD_EXIT_FILENAME),
+            new File(CommandManager.DEFAULT_COMMAND_DIR, "${id}.pid")
+        ]) {
+            if(old.exists()) {
+                log.info "Deleting $old left by an earlier command with id $id"
+                old.delete()
+            }
+        }
     }
     
     transient String lastStatus = CommandStatus.UNKNOWN.name()
