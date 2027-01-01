@@ -4084,7 +4084,7 @@ class PipelineContext {
                         continue
                     }
                     
-                   resultProps = resultEntry.values.find { it.outputPath = result.path }
+                   resultProps = resultEntry.propertiesFor(result)
                 }
                 finally {
                     lock.unlock()
