@@ -125,8 +125,6 @@ class AWSEC2CommandExecutor extends CloudExecutor {
     boolean autoShutdown = true
 
     boolean autoStop = false
-
-    boolean imdsv2 = null
     
     /**
      * Mounted storage associated with this executor or null if no storage associated
@@ -417,7 +415,6 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         
         this.autoShutdown = config.getOrDefault('autoShutdown', this.autoShutdown)
         this.autoStop = config.getOrDefault('autoStop', this.autoStop)
-        this.imdsv2 = config.getOrDefault('imdsv2', this.imdsv2)
         
         createClient(config)
         
@@ -478,21 +475,10 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             }
         }
 
-        if(this.imdsv2 != null) {
-            InstanceMetadataOptionsRequest.Builder metadataOptions = InstanceMetadataOptionsRequest.builder()
-                .httpTokens(this.imdsv2 ? 'required' : 'optional')
+        InstanceMetadataOptionsRequest metadataOptions = createMetadataOptions(config)
+        if(metadataOptions != null)
+            runBuilder.metadataOptions(metadataOptions)
 
-            // A container on docker's bridge network is one hop further from the metadata
-            // service, so with the default limit of 1 its tools can't get the credentials
-            // of the instance profile
-            if(config.containsKey('metadataHopLimit'))
-                metadataOptions.httpPutResponseHopLimit(config.metadataHopLimit as Integer)
-            else
-            if(config.get('container'))
-                metadataOptions.httpPutResponseHopLimit(2)
-
-            runBuilder.metadataOptions(metadataOptions.build())
-        }
         if(config.containsKey('securityGroup')) {
             runBuilder.securityGroups((String)config.securityGroup)
         }         
@@ -511,6 +497,33 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             runBuilder.userData(userData)
 
         return runBuilder.build()
+    }
+
+    /**
+     * Create options for the instance metadata service, setting only those that are configured
+     * or needed, so that the defaults of the image or AWS account apply to the others
+     *
+     * @return  the options, or null if there are none to set
+     */
+    @CompileStatic
+    private InstanceMetadataOptionsRequest createMetadataOptions(Map config) {
+
+        Object imdsv2 = config.getOrDefault('imdsv2', null)
+
+        // A container on docker's bridge network is one hop further from the metadata
+        // service, so with the default limit of 1 its tools can't get the credentials
+        // of the instance profile
+        Object hopLimit = config.getOrDefault('metadataHopLimit', config.get('container') ? 2 : null)
+
+        if(imdsv2 == null && hopLimit == null)
+            return null
+
+        InstanceMetadataOptionsRequest.Builder options = InstanceMetadataOptionsRequest.builder()
+        if(imdsv2 != null)
+            options.httpTokens(imdsv2 ? 'required' : 'optional')
+        if(hopLimit != null)
+            options.httpPutResponseHopLimit(hopLimit as Integer)
+        return options.build()
     }
     
     /**

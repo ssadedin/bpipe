@@ -180,8 +180,16 @@ class AWSEC2CommandExecutorTest {
      */
     def metadataOptions(Map config) {
         def awse = new AWSEC2CommandExecutor(command: new Command(name: 'test', id: '1'), keypair: '/keys/test.pem')
-        awse.imdsv2 = config.getOrDefault('imdsv2', awse.imdsv2)
         return awse.createRunInstancesRequest(config, 'ami-1').metadataOptions()
+    }
+
+    @Test
+    void 'IMDSv2 is left to the image or account default unless configured'() {
+        assert metadataOptions([:]) == null
+        assert metadataOptions(container: [type: 'docker']).httpTokensAsString() == null
+
+        assert metadataOptions(imdsv2: true).httpTokensAsString() == 'required'
+        assert metadataOptions(imdsv2: false).httpTokensAsString() == 'optional'
     }
 
     @Test

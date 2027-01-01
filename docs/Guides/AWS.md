@@ -102,6 +102,16 @@ run in a container. To set it yourself, use the `metadataHopLimit` attribute:
 metadataHopLimit=3
 ```
 
+### Instance Metadata Service Version
+
+By default, whether instances require version 2 of the instance metadata service (IMDSv2) is determined by the 
+image and your AWS account settings. To set it explicitly, use the `imdsv2` attribute: `true` requires 
+IMDSv2, and `false` also allows IMDSv1:
+
+```
+imdsv2=true
+```
+
 ### Custom EC2 Endpoint
 
 To use an EC2 compatible service instead of AWS, for example to test a configuration with LocalStack, set 
