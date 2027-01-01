@@ -36,42 +36,42 @@ import groovy.transform.CompileStatic
 import groovy.util.logging.Log
 
 /**
- * Describes how the outputs of a single command will be satisfied from staged
+ * Describes how the outputs of a single command will be satisfied from stub
  * files instead of by running the command.
  * <p>
- * A plan is created by {@link StagedOutputs#plan} at the time the command is
+ * A plan is created by {@link StubOutputs#plan} at the time the command is
  * created (in {@link PipelineContext#async}), but is only acted on at the very
  * last moment, in {@link bpipe.executor.ThrottledDelegatingCommandExecutor#doStart},
  * after all the late-bound processing of the command (resource allocation,
  * memory / thread substitution, container and environment wrapping) has
- * happened. That way staging exercises as much of the pipeline as possible: the
+ * happened. That way stubbing exercises as much of the pipeline as possible: the
  * only thing skipped is the actual execution of the command.
  *
  * @author ssadedin
  */
 @CompileStatic
-class StagingPlan implements Serializable {
+class StubPlan implements Serializable {
 
     public static final long serialVersionUID = 0L
 
     /**
-     * Map of canonical output path => staged file that will be copied to create it.
+     * Map of canonical output path => stub file that will be copied to create it.
      * Ordering follows the command's outputs so that the generated script is stable.
      */
     LinkedHashMap<String,String> files = new LinkedHashMap()
 
     /**
-     * Map of canonical output path => the staging directory the file was found in.
+     * Map of canonical output path => the stub directory the file was found in.
      * This is recorded in the output meta data so that a later run can tell whether
-     * an output came from staging (and from which staging directory).
+     * an output came from a stub file (and from which stub directory).
      */
     Map<String,String> sources = [:]
 
     /**
      * Index files to copy along with each output: canonical output path => (canonical
-     * index path => staged index file). These are not outputs of the command, so they
+     * index path => stub index file). These are not outputs of the command, so they
      * are not tracked in output meta data or dependencies: they are simply copied if
-     * present, immediately after the file they index (see {@link StagedOutputs#findStagedIndexes}).
+     * present, immediately after the file they index (see {@link StubOutputs#findStubIndexes}).
      */
     Map<String,LinkedHashMap<String,String>> indexes = [:]
 
@@ -85,28 +85,28 @@ class StagingPlan implements Serializable {
             return result
         for(Map<String,String> outputIndexes in indexes.values()) {
             for(String path in outputIndexes.keySet())
-                result << (StagedOutputs.relativePath(path) ?: path)
+                result << (StubOutputs.relativePath(path) ?: path)
         }
         return result
     }
 
     /**
-     * Distinct staging directories that contributed to this plan, for display
+     * Distinct stub directories that contributed to this plan, for display
      */
-    List<String> getStagedDirs() {
+    List<String> getStubDirs() {
         new ArrayList<String>(sources.values()).unique(false)
     }
 
     /**
-     * @return the staging directory that the given output will be copied from,
+     * @return the stub directory that the given output will be copied from,
      *         or null if the output is not part of this plan
      */
     String sourceFor(PipelineFile output) {
-        sources[StagedOutputs.canonicalPath(output)]
+        sources[StubOutputs.canonicalPath(output)]
     }
 
     /**
-     * Create the shell script that copies the staged files into place.
+     * Create the shell script that copies the stub files into place.
      * <p>
      * The original command is embedded as a comment so that anything that records
      * the command text (the command log, output meta data, the report) still shows
@@ -116,25 +116,25 @@ class StagingPlan implements Serializable {
      */
     String toScript(String originalCommand) {
         List<String> lines = []
-        lines << "# Bpipe: outputs copied from staged directory ${stagedDirs.join(', ')}".toString()
+        lines << "# Bpipe: outputs copied from stub directory ${stubDirs.join(', ')}".toString()
         lines << "# The following command was NOT executed:"
         originalCommand.readLines().each { String line -> lines << "#     " + line }
         lines << "set -e"
-        files.each { String output, String staged ->
-            if(new File(staged).isDirectory()) {
+        files.each { String output, String stubbed ->
+            if(new File(stubbed).isDirectory()) {
                 // Copy the contents rather than the directory itself so that an existing
-                // output directory does not end up with the staged directory nested inside it
+                // output directory does not end up with the stub directory nested inside it
                 lines << "mkdir -p ${quote(output)}".toString()
-                lines << "cp -R ${quote(staged + '/.')} ${quote(output + '/')}".toString()
+                lines << "cp -R ${quote(stubbed + '/.')} ${quote(output + '/')}".toString()
             }
             else {
                 lines << "mkdir -p ${quote(new File(output).parent)}".toString()
-                lines << "cp ${quote(staged)} ${quote(output)}".toString()
+                lines << "cp ${quote(stubbed)} ${quote(output)}".toString()
 
                 // Indexes are copied after the file they index, so that they end up newer
                 // than it (tools such as samtools warn about an index older than its file)
-                indexes?.get(output)?.each { String index, String stagedIndex ->
-                    lines << "cp ${quote(stagedIndex)} ${quote(index)}".toString()
+                indexes?.get(output)?.each { String index, String stubIndex ->
+                    lines << "cp ${quote(stubIndex)} ${quote(index)}".toString()
                 }
             }
         }
@@ -148,42 +148,45 @@ class StagingPlan implements Serializable {
 }
 
 /**
- * Support for running a pipeline with "staged" outputs (<code>--staged &lt;dir&gt;</code>).
+ * Support for running a pipeline with "stub" outputs (<code>--stubs &lt;dir&gt;</code>).
  * <p>
- * A staging directory mirrors the directory hierarchy that the pipeline sees from
+ * A stub directory mirrors the directory hierarchy that the pipeline sees from
  * its run directory. Before a command is executed, each of its outputs is looked up
- * by its path relative to the run directory in each staging directory (first match wins).
+ * by its path relative to the run directory in each stub directory (first match wins).
  * If <i>all</i> of the command's outputs are found, the command is not executed: the
- * staged files are copied into place instead, and the command that would have run is
+ * stub files are copied into place instead, and the command that would have run is
  * printed. If only some are found, the command runs normally and a warning is printed,
- * since a mixture of staged and real outputs from one command is unlikely to be coherent.
+ * since a mixture of stubbed and real outputs from one command is unlikely to be coherent.
  * <p>
  * This lets a pipeline under development skip expensive steps, and lets tests present
  * specific data features (e.g. QC failures) to downstream stages without needing full
  * end-to-end data that produces them.
  * <p>
  * When an output is copied, known index files for it (eg: <code>.bai</code> for a
- * <code>.bam</code>) that are present alongside it in the same staging directory are copied
- * too, even though they are not declared outputs (see {@link #findStagedIndexes}).
+ * <code>.bam</code>) that are present alongside it in the same stub directory are copied
+ * too, even though they are not declared outputs (see {@link #findStubIndexes}).
  * <p>
  * Wildcard outputs (eg: <code>produce("*.vcf")</code>, which arrive here as
  * {@link GlobPipelineFile}s) are supported in a deliberately loose form: <i>every</i> file in
- * the corresponding staging directory that matches the wildcard is treated as a staged
- * output, since there is no explicit file name to look up. See {@link #findStagedGlob}.
+ * the corresponding stub directory that matches the wildcard is treated as a stub
+ * output, since there is no explicit file name to look up. See {@link #findStubGlob}.
  * <p>
- * Outputs created from staged files are marked in their output meta data
+ * Outputs created from stub files are marked in their output meta data
  * ({@link OutputMetaData#stagedFrom}), so that a subsequent run that does not use the
- * same staging directory treats them as out of date rather than silently reusing
- * dummy data (see {@link #isOutOfDate}).
+ * same stub directory treats them as out of date rather than silently reusing
+ * dummy data (see {@link #findOutOfDate}).
+ * <p>
+ * Dev mode can also stub a stage, interactively: that is a separate mechanism, which creates
+ * placeholder files and is recorded in {@link OutputMetaData#stub}.
  *
  * @author ssadedin
  */
 @Log
-class StagedOutputs {
+class StubOutputs {
 
     /**
      * Default index file extensions, by the extension of the file they index. User
-     * configuration (<code>staging { indexes = [...] }</code> in bpipe.config) is merged
+     * configuration (<code>stubs { indexes = [...] }</code> in bpipe.config) is merged
      * over these by extension, so that adding one type does not lose the others, and an
      * empty list disables one.
      * <p>
@@ -209,6 +212,24 @@ class StagedOutputs {
     ].asImmutable()
 
     /**
+     * @return  the <code>stubs { }</code> section of bpipe.config, or an empty map if there is none
+     */
+    @CompileStatic
+    static Map<String,Object> getUserSettings() {
+
+        // Note: userConfig is null if no configuration has been loaded (eg: in unit tests)
+        Map userConfig = Config.userConfig
+        Object stubs = userConfig?.containsKey('stubs') ? userConfig.get('stubs') : null
+        if(stubs == null)
+            return [:]
+        if(!(stubs instanceof Map))
+            throw new PipelineError("The stubs setting in bpipe.config should be a section, eg: stubs { dirs = ['test_data/stubs'] }, but was: $stubs")
+
+        // Copied so that looking up a setting that is absent does not add it (see ConfigObject)
+        return new LinkedHashMap<String,Object>((Map<String,Object>)stubs)
+    }
+
+    /**
      * @return  the index extensions to look for, keyed by the extension of the
      *          file they index: the defaults merged with any user configuration
      */
@@ -216,15 +237,12 @@ class StagedOutputs {
 
         Map<String,List<String>> result = new LinkedHashMap<String,List<String>>(DEFAULT_INDEXES)
 
-        // Note: userConfig is null if no configuration has been loaded (eg: in unit tests)
-        Map userConfig = Config.userConfig
-        Object staging = userConfig?.containsKey('staging') ? userConfig.get('staging') : null
-        if(!(staging instanceof Map) || !((Map)staging).containsKey('indexes'))
+        Object configured = getUserSettings().get('indexes')
+        if(configured == null)
             return result
 
-        Object configured = ((Map)staging).get('indexes')
         if(!(configured instanceof Map))
-            throw new PipelineError("The staging.indexes setting in bpipe.config should be a map of file extension => list of index extensions, eg: [bam: ['bai']], but was: $configured")
+            throw new PipelineError("The stubs.indexes setting in bpipe.config should be a map of file extension => list of index extensions, eg: [bam: ['bai']], but was: $configured")
 
         ((Map)configured).each { ext, indexExts ->
             List<String> values = (indexExts instanceof Collection) ? ((Collection)indexExts)*.toString() : (indexExts == null ? [] : [indexExts.toString()])
@@ -240,28 +258,28 @@ class StagedOutputs {
     }
 
     /**
-     * Find index files for a staged output that are present in the same staging directory as it.
+     * Find index files for a stub output that are present in the same stub directory as it.
      *
-     * @param output        the output being staged
-     * @param stagedFile    the staged file that the output will be copied from
+     * @param output        the output being stubbed
+     * @param stubFile      the stub file that the output will be copied from
      * @param indexExts     index extensions, as returned by {@link #getIndexExtensions}
      *
-     * @return  map of canonical index path => staged index file, in the order they were looked up
+     * @return  map of canonical index path => stub index file, in the order they were looked up
      */
     @CompileStatic
-    static LinkedHashMap<String,String> findStagedIndexes(PipelineFile output, File stagedFile, Map<String,List<String>> indexExts) {
-        findStagedIndexes(canonicalPath(output), stagedFile, indexExts)
+    static LinkedHashMap<String,String> findStubIndexes(PipelineFile output, File stubFile, Map<String,List<String>> indexExts) {
+        findStubIndexes(canonicalPath(output), stubFile, indexExts)
     }
 
     /**
-     * @param outputPath    canonical path of the output being staged
-     * @see #findStagedIndexes(PipelineFile, File, Map)
+     * @param outputPath    canonical path of the output being stubbed
+     * @see #findStubIndexes(PipelineFile, File, Map)
      */
     @CompileStatic
-    static LinkedHashMap<String,String> findStagedIndexes(String outputPath, File stagedFile, Map<String,List<String>> indexExts) {
+    static LinkedHashMap<String,String> findStubIndexes(String outputPath, File stubFile, Map<String,List<String>> indexExts) {
 
         LinkedHashMap<String,String> result = new LinkedHashMap()
-        if(stagedFile.isDirectory())
+        if(stubFile.isDirectory())
             return result
 
         File outputFile = new File(outputPath)
@@ -278,9 +296,9 @@ class StagedOutputs {
         String stem = name.substring(0, name.length() - ext.length() - 1)
         for(String indexExt in indexExts[ext]) {
             for(String indexName in [name + '.' + indexExt, stem + '.' + indexExt]) {
-                File stagedIndex = new File(stagedFile.parentFile, indexName)
-                if(stagedIndex.isFile()) {
-                    result[new File(outputFile.parentFile, indexName).path] = stagedIndex.path
+                File stubIndex = new File(stubFile.parentFile, indexName)
+                if(stubIndex.isFile()) {
+                    result[new File(outputFile.parentFile, indexName).path] = stubIndex.path
                 }
             }
         }
@@ -288,92 +306,92 @@ class StagedOutputs {
     }
 
     /**
-     * Configure the staging directories from a comma separated list (the <code>--staged</code>
-     * option) or a list (the <code>staged</code> entry in bpipe.config).
+     * Configure the stub directories from a comma separated list (the <code>--stubs</code>
+     * option) or a list (<code>stubs { dirs = [...] }</code> in bpipe.config).
      */
     static void configure(Object spec) {
         List<String> dirs = (spec instanceof Collection) ? ((Collection)spec)*.toString() : String.valueOf(spec).tokenize(',')
-        Config.config.stagedDirs = dirs*.trim().grep { it }.collect { String dir ->
+        Config.config.stubDirs = dirs*.trim().grep { it }.collect { String dir ->
             File f = new File(dir)
             if(!f.isDirectory())
-                throw new PipelineError("The staged outputs directory $dir does not exist or is not a directory")
+                throw new PipelineError("The stub outputs directory $dir does not exist or is not a directory")
             f.canonicalPath
         }
-        log.info "Configured staged output directories: ${Config.config.stagedDirs}"
+        log.info "Configured stub output directories: ${Config.config.stubDirs}"
     }
 
     @CompileStatic
-    static List<String> getStagedDirs() {
-        (List<String>)Config.config.getOrDefault('stagedDirs', [])
+    static List<String> getStubDirs() {
+        (List<String>)Config.config.getOrDefault('stubDirs', [])
     }
 
     @CompileStatic
     static boolean isEnabled() {
-        !getStagedDirs().isEmpty()
+        !getStubDirs().isEmpty()
     }
 
     /**
-     * Determine whether the given outputs can be satisfied from staged files.
+     * Determine whether the given outputs can be satisfied from stub files.
      *
-     * @return  a plan if every output was found in a staging directory, otherwise null
+     * @return  a plan if every output was found in a stub directory, otherwise null
      */
     @CompileStatic
-    static StagingPlan plan(String stageName, List<PipelineFile> outputs) {
+    static StubPlan plan(String stageName, List<PipelineFile> outputs) {
 
         if(!isEnabled() || !outputs)
             return null
 
-        StagingPlan plan = new StagingPlan()
+        StubPlan plan = new StubPlan()
         List<PipelineFile> missing = []
 
         // Explicit outputs are processed first so that if a glob also matches one of them,
-        // the explicit output determines where it is staged from
+        // the explicit output determines where it is stubbed from
         List<GlobPipelineFile> globs = (List<GlobPipelineFile>)outputs.findAll { it instanceof GlobPipelineFile }
         for(PipelineFile output in outputs) {
             if(output instanceof GlobPipelineFile)
                 continue
-            Map.Entry<String,File> staged = findStaged(output)
-            if(staged == null) {
+            Map.Entry<String,File> stubbed = findStub(output)
+            if(stubbed == null) {
                 missing << output
                 continue
             }
             String canonical = canonicalPath(output)
-            plan.files[canonical] = staged.value.path
-            plan.sources[canonical] = staged.key
+            plan.files[canonical] = stubbed.value.path
+            plan.sources[canonical] = stubbed.key
         }
 
         for(GlobPipelineFile glob in globs) {
-            Map.Entry<String,List<File>> staged = findStagedGlob(glob)
-            if(staged == null) {
+            Map.Entry<String,List<File>> stubbed = findStubGlob(glob)
+            if(stubbed == null) {
                 missing << glob
                 continue
             }
             File outputDir = globDir(glob)
-            for(File stagedFile in staged.value) {
-                String canonical = new File(outputDir, stagedFile.name).path
+            for(File stubFile in stubbed.value) {
+                String canonical = new File(outputDir, stubFile.name).path
                 if(plan.files.containsKey(canonical))
                     continue
-                plan.files[canonical] = stagedFile.path
-                plan.sources[canonical] = staged.key
+                plan.files[canonical] = stubFile.path
+                plan.sources[canonical] = stubbed.key
             }
         }
 
         if(!missing) {
-            log.info "All outputs ${outputs} of command in stage $stageName are staged: will copy from staging directories"
+            log.info "All outputs ${outputs} of command in stage $stageName are stubbed: will copy from stub directories"
             addIndexes(plan)
             warnLeftoverGlobMatches(stageName, plan, globs)
             return plan
         }
 
         if(plan.files) {
-            String msg = "WARNING: stage $stageName has staged files for only some of its outputs " +
-                         "(staged: ${plan.files.keySet().collect { relativePath(it) }.join(', ')}; " +
-                         "not staged: ${missing.collect { it.path }.join(', ')}). The command will be executed normally."
+            String msg = "WARNING: stage $stageName has stub files for only some of its outputs " +
+                         "(stubbed: ${plan.files.keySet().collect { relativePath(it) }.join(', ')}; " +
+                         "not stubbed: ${missing.collect { it.path }.join(', ')}). The command will be executed normally."
             log.warning msg
             println msg
         }
         else {
-            log.info "No staged files for outputs $outputs of stage $stageName"
+            log.info "No stub files for outputs $outputs of stage $stageName"
         }
         return null
     }
@@ -384,34 +402,34 @@ class StagedOutputs {
      * matched by a wildcard) is already part of the plan, and is not added again.
      */
     @CompileStatic
-    private static void addIndexes(StagingPlan plan) {
+    private static void addIndexes(StubPlan plan) {
         Map<String,List<String>> indexExts = getIndexExtensions()
-        plan.files.each { String canonical, String stagedPath ->
-            LinkedHashMap<String,String> indexes = findStagedIndexes(canonical, new File(stagedPath), indexExts)
+        plan.files.each { String canonical, String stubPath ->
+            LinkedHashMap<String,String> indexes = findStubIndexes(canonical, new File(stubPath), indexExts)
             indexes.keySet().removeAll(plan.files.keySet())
             if(indexes) {
-                log.info "Staged index files for $canonical: ${indexes.values()}"
+                log.info "Stub index files for $canonical: ${indexes.values()}"
                 plan.indexes[canonical] = indexes
             }
         }
     }
 
     /**
-     * Staging a wildcard output copies the staged files that match it, but it cannot remove
+     * Stubbing a wildcard output copies the stub files that match it, but it cannot remove
      * files from an earlier run that also match it (deleting the user's files is not something
      * we want to do implicitly). Those will still be picked up as outputs of the stage, mixed in
-     * with the staged files, so the user is warned about them.
+     * with the stub files, so the user is warned about them.
      */
     @CompileStatic
-    private static void warnLeftoverGlobMatches(String stageName, StagingPlan plan, List<GlobPipelineFile> globs) {
+    private static void warnLeftoverGlobMatches(String stageName, StubPlan plan, List<GlobPipelineFile> globs) {
         for(GlobPipelineFile glob in globs) {
             List<String> leftovers = listGlobMatches(glob, globDir(glob))
                 .collect { File f -> f.path }
                 .grep { String path -> !plan.files.containsKey(path) }
             if(leftovers) {
-                String msg = "WARNING: stage $stageName is staging wildcard output ${glob.path}, but existing files " +
-                             "${leftovers.collect { relativePath(it) ?: it }.join(', ')} also match it and are not staged. " +
-                             "They will be treated as outputs of the stage along with the staged files."
+                String msg = "WARNING: stage $stageName is stubbing wildcard output ${glob.path}, but existing files " +
+                             "${leftovers.collect { relativePath(it) ?: it }.join(', ')} also match it and are not stubbed. " +
+                             "They will be treated as outputs of the stage along with the stub files."
                 log.warning msg
                 println msg
             }
@@ -419,70 +437,70 @@ class StagedOutputs {
     }
 
     /**
-     * Find the staged counterpart of the given output.
+     * Find the stub counterpart of the given output.
      *
-     * @return  an entry of staging directory => staged file, or null if the output
-     *          is not staged, or cannot be staged (non-local storage, globs, or
+     * @return  an entry of stub directory => stub file, or null if the output
+     *          is not stubbed, or cannot be stubbed (non-local storage, globs, or
      *          paths outside the run directory)
      */
     @CompileStatic
-    static Map.Entry<String,File> findStaged(PipelineFile output) {
+    static Map.Entry<String,File> findStub(PipelineFile output) {
 
         if(output.storage != null && !(output.storage instanceof LocalFileSystemStorageLayer)) {
-            log.info "Output $output is not on local storage: staging not supported"
+            log.info "Output $output is not on local storage: stubbing not supported"
             return null
         }
 
-        // Wildcard outputs have no single staged counterpart: see findStagedGlob
+        // Wildcard outputs have no single stub counterpart: see findStubGlob
         if(output instanceof GlobPipelineFile || output.path.contains('*'))
             return null
 
         String relative = relativePath(canonicalPath(output))
         if(relative == null) {
-            log.info "Output $output is outside the run directory: staging not supported"
+            log.info "Output $output is outside the run directory: stubbing not supported"
             return null
         }
 
-        for(String dir in getStagedDirs()) {
-            File staged = new File(dir, relative)
-            if(staged.exists())
-                return new AbstractMap.SimpleImmutableEntry<String,File>(dir, staged)
+        for(String dir in getStubDirs()) {
+            File stubbed = new File(dir, relative)
+            if(stubbed.exists())
+                return new AbstractMap.SimpleImmutableEntry<String,File>(dir, stubbed)
         }
         return null
     }
 
     /**
-     * Find the staged files matching a wildcard output.
+     * Find the stub files matching a wildcard output.
      * <p>
      * The wildcard is only ever in the file name part of the output (the directory is
-     * literal: see {@link GlobPipelineFile}), so the staged matches are the files in the
-     * staging directory counterpart of that directory whose names match. The first staging
+     * literal: see {@link GlobPipelineFile}), so the stub matches are the files in the
+     * stub directory counterpart of that directory whose names match. The first stub
      * directory that has <i>any</i> match supplies all of them: matches are not merged across
-     * staging directories, so that a higher priority directory can present a smaller set of
+     * stub directories, so that a higher priority directory can present a smaller set of
      * files than a lower priority one.
      *
-     * @return  an entry of staging directory => staged files matching the wildcard (sorted by
-     *          name), or null if no staging directory has a match, or the output cannot be
-     *          staged (non-local storage, or outside the run directory)
+     * @return  an entry of stub directory => stub files matching the wildcard (sorted by
+     *          name), or null if no stub directory has a match, or the output cannot be
+     *          stubbed (non-local storage, or outside the run directory)
      */
     @CompileStatic
-    static Map.Entry<String,List<File>> findStagedGlob(GlobPipelineFile output) {
+    static Map.Entry<String,List<File>> findStubGlob(GlobPipelineFile output) {
 
         if(output.storage != null && !(output.storage instanceof LocalFileSystemStorageLayer)) {
-            log.info "Output $output is not on local storage: staging not supported"
+            log.info "Output $output is not on local storage: stubbing not supported"
             return null
         }
 
         String relativeDir = relativePath(globDir(output).path)
         if(relativeDir == null) {
-            log.info "Wildcard output $output is outside the run directory: staging not supported"
+            log.info "Wildcard output $output is outside the run directory: stubbing not supported"
             return null
         }
 
-        for(String dir in getStagedDirs()) {
+        for(String dir in getStubDirs()) {
             List<File> matches = listGlobMatches(output, new File(dir, relativeDir))
             if(matches) {
-                log.info "Wildcard output $output matched staged files $matches in $dir"
+                log.info "Wildcard output $output matched stub files $matches in $dir"
                 return new AbstractMap.SimpleImmutableEntry<String,List<File>>(dir, matches)
             }
         }
@@ -504,7 +522,7 @@ class StagedOutputs {
      * same way as {@link FileGlobber} matches them, others as file system globs.
      * <p>
      * Note: unlike {@link GlobPipelineFile#toPaths}, this does not create the directory, as it
-     * is used to look in staging directories, which should never be modified.
+     * is used to look in stub directories, which should never be modified.
      *
      * @return  matching files, sorted by name (empty if the directory does not exist)
      */
@@ -528,21 +546,21 @@ class StagedOutputs {
     }
 
     /**
-     * Determine which of a command's outputs must be regenerated because of staging, given
+     * Determine which of a command's outputs must be regenerated because of stubbing, given
      * the meta data recorded when they were last created. This applies whether or not
-     * staging is active in this run, so that:
+     * stubbing is active in this run, so that:
      *
-     * <li>outputs copied from staging are regenerated in a run that does not
-     *     stage them from the same directory (dummy data never leaks into a real run)
-     * <li>with staging active, if <i>all</i> of the command's outputs have staged counterparts,
-     *     an output that did not come from its staged file, or whose staged file has since
-     *     been modified, is replaced. When only some outputs are staged the command runs
+     * <li>outputs copied from stub files are regenerated in a run that does not
+     *     stub them from the same directory (dummy data never leaks into a real run)
+     * <li>with stubbing active, if <i>all</i> of the command's outputs have stub counterparts,
+     *     an output that did not come from its stub file, or whose stub file has since
+     *     been modified, is replaced. When only some outputs are stubbed the command runs
      *     for real (see {@link #plan}), so real outputs are left alone: otherwise the command
      *     would be re-executed on every run.
      * <p>
-     * Wildcard outputs are expanded into the files they concern: the counterparts of their staged
-     * matches (see {@link #findStagedGlob}) and their existing local matches. When the wildcard
-     * is staged, a local match with no staged counterpart is left alone, since staging could
+     * Wildcard outputs are expanded into the files they concern: the counterparts of their stub
+     * matches (see {@link #findStubGlob}) and their existing local matches. When the wildcard
+     * is stubbed, a local match with no stub counterpart is left alone, since stubbing could
      * not replace it anyway.
      *
      * @param outputs   the outputs of a single command
@@ -554,80 +572,80 @@ class StagedOutputs {
     static List<PipelineFile> findOutOfDate(List<PipelineFile> outputs, Closure<OutputMetaData> props) {
 
         // Expand each output into the concrete files to check. A wildcard output contributes
-        // the counterparts of its staged matches (which may not exist yet), and any existing
-        // local files that match it (which may have been staged by an earlier run)
-        List<StagingCheck> checks = []
-        boolean allStaged = isEnabled() && !outputs.isEmpty()
+        // the counterparts of its stub matches (which may not exist yet), and any existing
+        // local files that match it (which may have been stubbed by an earlier run)
+        List<StubCheck> checks = []
+        boolean allStubbed = isEnabled() && !outputs.isEmpty()
         for(PipelineFile output in outputs) {
             if(output instanceof GlobPipelineFile) {
                 GlobPipelineFile glob = (GlobPipelineFile)output
                 File dir = globDir(glob)
-                Map.Entry<String,List<File>> staged = isEnabled() ? findStagedGlob(glob) : null
-                if(staged == null)
-                    allStaged = false
+                Map.Entry<String,List<File>> stubbed = isEnabled() ? findStubGlob(glob) : null
+                if(stubbed == null)
+                    allStubbed = false
 
-                Set<String> stagedNames = new HashSet<String>()
-                if(staged != null) {
-                    for(File stagedFile in staged.value) {
-                        stagedNames << stagedFile.name
-                        checks << new StagingCheck(
-                            output: globMatchFile(glob, new File(dir, stagedFile.name)),
-                            staged: new AbstractMap.SimpleImmutableEntry<String,File>(staged.key, stagedFile))
+                Set<String> stubNames = new HashSet<String>()
+                if(stubbed != null) {
+                    for(File stubFile in stubbed.value) {
+                        stubNames << stubFile.name
+                        checks << new StubCheck(
+                            output: globMatchFile(glob, new File(dir, stubFile.name)),
+                            stubbed: new AbstractMap.SimpleImmutableEntry<String,File>(stubbed.key, stubFile))
                     }
                 }
 
                 for(File local in listGlobMatches(glob, dir)) {
-                    if(!stagedNames.contains(local.name))
-                        checks << new StagingCheck(output: globMatchFile(glob, local), leftover: staged != null)
+                    if(!stubNames.contains(local.name))
+                        checks << new StubCheck(output: globMatchFile(glob, local), leftover: stubbed != null)
                 }
             }
             else {
-                Map.Entry<String,File> staged = isEnabled() ? findStaged(output) : null
-                if(staged == null)
-                    allStaged = false
-                checks << new StagingCheck(output: output, staged: staged)
+                Map.Entry<String,File> stubbed = isEnabled() ? findStub(output) : null
+                if(stubbed == null)
+                    allStubbed = false
+                checks << new StubCheck(output: output, stubbed: stubbed)
             }
         }
 
-        return checks.grep { StagingCheck check ->
+        return checks.grep { StubCheck check ->
 
             PipelineFile output = check.output
             String stagedFrom = props(output)?.stagedFrom
-            Map.Entry<String,File> stagedFile = check.staged
+            Map.Entry<String,File> stubFile = check.stubbed
 
-            // A local file matching a wildcard output that is staged in this run, but which has no
-            // staged counterpart: staging cannot remove it (see warnLeftoverGlobMatches), so treating
-            // it as out of date would just cause the command to be re-staged on every run
-            if(allStaged && check.leftover) {
-                log.info "Output $output matches a staged wildcard output but has no staged counterpart: ignoring for staging"
+            // A local file matching a wildcard output that is stubbed in this run, but which has no
+            // stub counterpart: stubbing cannot remove it (see warnLeftoverGlobMatches), so treating
+            // it as out of date would just cause the command to be re-stubbed on every run
+            if(allStubbed && check.leftover) {
+                log.info "Output $output matches a stubbed wildcard output but has no stub counterpart: ignoring for stubbing"
                 return false
             }
 
-            if(!allStaged || stagedFile == null) {
+            if(!allStubbed || stubFile == null) {
                 if(stagedFrom) {
-                    log.info "Output $output was staged from $stagedFrom but is not staged in this run: out of date"
+                    log.info "Output $output was stubbed from $stagedFrom but is not stubbed in this run: out of date"
                     return true
                 }
                 return false
             }
 
-            if(stagedFrom != stagedFile.key) {
-                log.info "Output $output has staged file $stagedFile.value but was not created from it (stagedFrom=$stagedFrom): out of date"
+            if(stagedFrom != stubFile.key) {
+                log.info "Output $output has stub file $stubFile.value but was not created from it (stagedFrom=$stagedFrom): out of date"
                 return true
             }
 
-            if(output.exists() && stagedFile.value.lastModified() > output.toPath().toFile().lastModified()) {
-                log.info "Staged file $stagedFile.value is newer than output $output: out of date"
+            if(output.exists() && stubFile.value.lastModified() > output.toPath().toFile().lastModified()) {
+                log.info "Stub file $stubFile.value is newer than output $output: out of date"
                 return true
             }
 
             return false
-        }.collect { StagingCheck check -> check.output }
+        }.collect { StubCheck check -> check.output }
     }
 
     /**
      * @return  a pipeline file for a concrete file matched by a wildcard output, on the same storage.
-     *          Staging only supports local storage, so that is assumed if none has been resolved.
+     *          Stubbing only supports local storage, so that is assumed if none has been resolved.
      */
     @CompileStatic
     private static PipelineFile globMatchFile(GlobPipelineFile glob, File file) {
@@ -638,18 +656,18 @@ class StagedOutputs {
      * A concrete file checked by {@link #findOutOfDate}
      */
     @CompileStatic
-    private static class StagingCheck {
+    private static class StubCheck {
 
         PipelineFile output
 
         /**
-         * Staging directory => staged file for the output, if it has one in this run
+         * Stub directory => stub file for the output, if it has one in this run
          */
-        Map.Entry<String,File> staged
+        Map.Entry<String,File> stubbed
 
         /**
-         * True if the output is an existing match of a wildcard output that is staged in
-         * this run, but has no staged counterpart itself
+         * True if the output is an existing match of a wildcard output that is stubbed in
+         * this run, but has no stub counterpart itself
          */
         boolean leftover = false
     }

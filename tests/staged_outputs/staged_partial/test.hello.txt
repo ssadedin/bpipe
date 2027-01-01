@@ -1,1 +1,0 @@
-STAGED partial hello

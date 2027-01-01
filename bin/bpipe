@@ -35,7 +35,7 @@ BUILDDATE=0
 # pipeline script. Note '--report' is deliberately absent:
 # it is ambiguous between the '-r' flag and '-R <template>'.
 #----------------------------------------------------------
-BPIPE_OPTS_WITH_VALUE=" -d --dir --delay -a --autoarchive -f --filename -R -n --threads -m --memory -l --resource -u --until -p --param -b --branch -s --source -e --env -L --interval --staged "
+BPIPE_OPTS_WITH_VALUE=" -d --dir --delay -a --autoarchive -f --filename -R -n --threads -m --memory -l --resource -u --until -p --param -b --branch -s --source -e --env -L --interval --stubs "
 
 #----------------------------------------------------------
 # Attempt to find the pipeline script from the remaining

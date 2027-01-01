@@ -1724,7 +1724,7 @@ class PipelineContext {
             String commandId = associatedCommand?.id?:CommandId.newId()
 
             result.each { String output ->
-                String outputCommandId = stagedCommandIdFor(output) ?: commandId
+                String outputCommandId = stubCommandIdFor(output) ?: commandId
                 pathToCommandId[output] = outputCommandId
                 trackOutputIfNotAlreadyTracked(output, "<produce>", outputCommandId)
             }
@@ -1737,24 +1737,24 @@ class PipelineContext {
     }
     
     /**
-     * If a file matched by a wildcard output was copied from a staging directory, find the
+     * If a file matched by a wildcard output was copied from a stub directory, find the
      * command that copied it.
      * <p>
      * Glob matches are otherwise associated to the command identified while probing the
      * produce body, which is not the command object that actually ran, and so does not carry
-     * its staging plan. The output meta data of the match must be recorded from the command
-     * that staged it, or it will not be marked as staged (see {@link OutputMetaData#stagedFrom}),
-     * and staged dummy data could flow into a later real run.
+     * its stub plan. The output meta data of the match must be recorded from the command
+     * that stubbed it, or it will not be marked as stubbed (see {@link OutputMetaData#stagedFrom}),
+     * and stub dummy data could flow into a later real run.
      *
-     * @return  the id of the tracked command whose staging plan includes the file, or null if none does
+     * @return  the id of the tracked command whose stub plan includes the file, or null if none does
      */
     @CompileStatic
-    private String stagedCommandIdFor(String path) {
-        if(!StagedOutputs.isEnabled())
+    private String stubCommandIdFor(String path) {
+        if(!StubOutputs.isEnabled())
             return null
         String canonical = Utils.canonicalFileFor(path).path
         return trackedOutputs.find { String id, Command command ->
-            command.staging?.files?.containsKey(canonical)
+            command.stubPlan?.files?.containsKey(canonical)
         }?.key
     }
 
@@ -2753,15 +2753,15 @@ class PipelineContext {
           return command
       } 
       
-      // If running with staged outputs, determine whether this command's outputs can all
-      // be copied from staged files. Note that this only records the plan: the command still
+      // If running with stub outputs, determine whether this command's outputs can all
+      // be copied from stub files. Note that this only records the plan: the command still
       // goes through all the normal processing (resource allocation, config, container wrapping
       // etc) and is only substituted with the copy at launch time by ThrottledDelegatingCommandExecutor
-      command.staging = StagedOutputs.plan(stageName, checkOutputs.unique(false))
+      command.stubPlan = StubOutputs.plan(stageName, checkOutputs.unique(false))
 
       // Check the command for versions of tools it uses
-      // Note: tool probes actually run the tools, which a staged command is avoiding
-      if(!Runner.testMode && !command.staging) { // Don't execute tool probes if the user is just testing the pipeline
+      // Note: tool probes actually run the tools, which a stubbed command is avoiding
+      if(!Runner.testMode && !command.stubPlan) { // Don't execute tool probes if the user is just testing the pipeline
         def toolsDiscovered = ToolDatabase.instance.probe(cmd)
           
         // Add the tools to our documentation

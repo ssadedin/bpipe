@@ -296,7 +296,7 @@ class DependenciesTest {
      */
     void withStubStore(List<OutputMetaData> outputs, Closure c) {
         Dependencies deps = Dependencies.instance
-        def saved = [deps.@store, deps.storeInitialized, deps.outputGraph, deps.hasStagedOutputs]
+        def saved = [deps.@store, deps.storeInitialized, deps.outputGraph, deps.hasStubOutputs]
         try {
             deps.initStore(stubStore(outputs))
             c(deps)
@@ -305,37 +305,37 @@ class DependenciesTest {
             deps.@store = saved[0]
             deps.storeInitialized = saved[1]
             deps.outputGraph = saved[2]
-            deps.hasStagedOutputs = saved[3]
+            deps.hasStubOutputs = saved[3]
         }
     }
 
     @Test
-    void testHasStagedOutputsComputedOnLoad() {
+    void testHasStubOutputsComputedOnLoad() {
         withStubStore([a, b, c, d]) { Dependencies deps ->
-            assert !deps.hasStagedOutputs : "No outputs were staged, but flag was set"
+            assert !deps.hasStubOutputs : "No outputs were stubbed, but flag was set"
         }
 
-        c.stagedFrom = '/some/staging/dir'
+        c.stagedFrom = '/some/stub/dir'
         withStubStore([a, b, c, d]) { Dependencies deps ->
-            assert deps.hasStagedOutputs : "Output c was staged, but flag was not set"
+            assert deps.hasStubOutputs : "Output c was stubbed, but flag was not set"
 
             // A full reload recomputes the flag from scratch
             c.stagedFrom = null
             deps.reset()
             deps.getOutputGraph()
-            assert !deps.hasStagedOutputs : "Flag not recomputed on reload of output graph"
+            assert !deps.hasStubOutputs : "Flag not recomputed on reload of output graph"
         }
     }
 
     @Test
-    void testHasStagedOutputsSetBySave() {
+    void testHasStubOutputsSetBySave() {
         withStubStore([a, b]) { Dependencies deps ->
             deps.saveOutputMetaData(c)
-            assert !deps.hasStagedOutputs
+            assert !deps.hasStubOutputs
 
-            d.stagedFrom = '/some/staging/dir'
+            d.stagedFrom = '/some/stub/dir'
             deps.saveOutputMetaData(d)
-            assert deps.hasStagedOutputs : "Saving a staged output did not set flag"
+            assert deps.hasStubOutputs : "Saving a stub output did not set flag"
         }
     }
 }

@@ -122,8 +122,9 @@ class OutputMetaData implements Serializable {
     boolean stub = false
 
     /**
-     * If this output was created by copying a staged file instead of running the
-     * command (see {@link StagedOutputs}), the staging directory it came from; otherwise null
+     * If this output was created by copying a stub file instead of running the
+     * command (see {@link StubOutputs}), the stub directory it came from; otherwise null.
+     * (Named for an earlier name of the feature, and kept because it is a column of the output store.)
      */
     String stagedFrom
     
@@ -166,8 +167,8 @@ class OutputMetaData implements Serializable {
         this.commandId = command.id
 
         // Always set (including to null) so that a real execution clears any
-        // previous staged status loaded from the existing meta data
-        this.stagedFrom = command.staging?.sourceFor(o)
+        // previous stub status loaded from the existing meta data
+        this.stagedFrom = command.stubPlan?.sourceFor(o)
         this.branchPath = branchPath
         this.stageId = stage.id
         

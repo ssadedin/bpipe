@@ -509,12 +509,12 @@ class Runner {
         }
 
         try {
-            if(opts['staged']) {
-                StagedOutputs.configure(opts['staged'])
+            if(opts['stubs']) {
+                StubOutputs.configure(opts['stubs'])
             }
             else
-            if(Config.userConfig.containsKey('staged')) {
-                StagedOutputs.configure(Config.userConfig.staged)
+            if(StubOutputs.userSettings.dirs) {
+                StubOutputs.configure(StubOutputs.userSettings.dirs)
             }
         }
         catch(PipelineError e) {
@@ -739,7 +739,7 @@ class Runner {
             e longOpt: 'env', 'Environment to select from alternate configurations in bpipe.config', args: 1
             'L' longOpt: 'interval', 'the default genomic interval to execute pipeline for (samtools format)',args: 1
             nochecks longOpt: 'no-checks', 'Skip execution of all pipeline checks'
-            staged longOpt: 'staged', 'Copy outputs from staging directory (comma separated for several) instead of running commands that create them', args: 1
+            stubs longOpt: 'stubs', 'Copy outputs from stub directory (comma separated for several) instead of running commands that create them', args: 1
         }
     }
     

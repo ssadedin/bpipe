@@ -197,10 +197,10 @@ class CommandManager {
     @CompileStatic
     Command createExecutor(Command cmd, Map cfg, OutputLog outputLog) {
 
-        // A staged command never starts its configured executor (the copy of the staged files
+        // A stubbed command never starts its configured executor (the copy of the stub files
         // is run locally at launch time), so it must not take a pre-allocated executor: that
         // would consume a slot in the pool that is never fed a command.
-        if(cmd.staging != null) {
+        if(cmd.stubPlan != null) {
             cmd.executor = executorFactory.createExecutor(cfg)
             return cmd
         }
@@ -372,7 +372,7 @@ class CommandManager {
 
         e.cleanup()
 
-        // The wrapper's delegate may have been replaced after launch (staged commands
+        // The wrapper's delegate may have been replaced after launch (stubbed commands
         // are run by a local executor, rescheduled commands by a new executor),
         // in which case the command is registered under the wrapper
         String commandId = commandIds.containsKey(e) ? commandIds[e] : commandIds[cmd.executor]

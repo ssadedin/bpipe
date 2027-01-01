@@ -1,6 +1,6 @@
 ---
 name: bpipe-stages
-description: Write, modify, and test Bpipe pipeline stages (Groovy closures that run shell commands via exec). Use when creating or editing *.groovy Bpipe pipelines or stage libraries, wiring $input/$output variables, using transform/filter/produce/from, setting output directories, using $threads/$memory, configuring stages in bpipe.config (memory, procs, containers, bind storage), or testing pipelines with staged (pre-computed or dummy) outputs via --staged.
+description: Write, modify, and test Bpipe pipeline stages (Groovy closures that run shell commands via exec). Use when creating or editing *.groovy Bpipe pipelines or stage libraries, wiring $input/$output variables, using transform/filter/produce/from, setting output directories, using $threads/$memory, configuring stages in bpipe.config (memory, procs, containers, bind storage), or testing pipelines with stubbed (pre-computed or dummy) outputs via --stubs.
 ---
 
 # Writing Bpipe pipeline stages
@@ -66,7 +66,7 @@ run { '%_R*.fastq.gz' * [ align + sort_bam ] }
 ## 2. Inputs, outputs and the dependency graph
 
 - `$input` is the primary input: by default, the first output of the previous stage. For the
-  first stage it is the files given on the command line.
+  first stub it is the files given on the command line.
 - `$input.ext` (extension syntax) searches **backwards through all earlier stages' outputs** (most
   recent first, then the original inputs) for a file ending in `.ext`. Prefer this to a bare
   `$input`, because it keeps the stage correct if an upstream stage reorders its outputs.
@@ -283,36 +283,36 @@ containers {
 - Check that the output names and locations match expectations, and that the next stage resolves
   the right `$input.<ext>`.
 - To skip expensive upstream stages, or to present specific test data to later stages, use
-  `--staged` (section 11).
+  `--stubs` (section 11).
 
-## 11. Testing with staged outputs (`--staged`, Bpipe 0.9.15+)
+## 11. Testing with stub outputs (`--stubs`, Bpipe 0.9.15+)
 
-`--staged <dir>` copies prepared files into place instead of running the commands that would
+`--stubs <dir>` copies prepared files into place instead of running the commands that would
 create them. Use it to skip slow or expensive stages during development, and to feed downstream
 stages specific test data (a QC failure, an empty VCF, a truncated sample) without real
 end-to-end data that produces it. Every command that runs a pipeline accepts it, including
 `run`, `execute`, `test` and `retry`.
 
 ```bash
-bpipe run --staged test_data/baseline pipeline.groovy s1_R1.fastq.gz s1_R2.fastq.gz
-bpipe execute --staged staged -s stages.groovy 'align + call + qc_report' s1_R1.fastq.gz s1_R2.fastq.gz
-bpipe run --staged test_data/qc_fail,test_data/baseline pipeline.groovy ...   # first dir wins, per file
+bpipe run --stubs test_data/baseline pipeline.groovy s1_R1.fastq.gz s1_R2.fastq.gz
+bpipe execute --stubs stubs -s stages.groovy 'align + call + qc_report' s1_R1.fastq.gz s1_R2.fastq.gz
+bpipe run --stubs test_data/qc_fail,test_data/baseline pipeline.groovy ...   # first dir wins, per file
 ```
 
-- **The staging directory mirrors the run directory.** An output the pipeline would write to
-  `<run dir>/align/s1.align.bam` is taken from `<staging dir>/align/s1.align.bam`. Output names
+- **The stub directory mirrors the run directory.** An output the pipeline would write to
+  `<run dir>/align/s1.align.bam` is taken from `<stub dir>/align/s1.align.bam`. Output names
   include branch names, `output.dir`/`branch.dir` and `-d`, so do not guess them. Get the exact
   paths from `bpipe test` (`-t`), from `commandlog.txt` after a real run, or from the
   `Outputs are:` summary.
 - **The easy way to build one** is to run the pipeline once for real on a small sample, then
-  copy the expensive stages' outputs with their relative paths into the staging directory
+  copy the expensive stages' outputs with their relative paths into the stub directory
   (`rsync -R` or `cp --parents`). Then edit or replace files to create scenarios.
-- **It is all or nothing per command.** A command is staged only if *every* one of its outputs
-  has a staged file. If only some do, Bpipe prints `WARNING: stage X has staged files for only
+- **It is all or nothing per command.** A command is stubbed only if *every* one of its outputs
+  has a stub file. If only some do, Bpipe prints `WARNING: stage X has stub files for only
   some of its outputs ...` and runs the command for real. When you see that warning, add the
   missing files (secondary *declared* outputs such as `.bai`, `.tbi` and `.idx` are easy to forget).
-- **Index files come along automatically.** When a command is staged, known index files for its
-  outputs are copied too if they are in the same staging directory as the output, even when they
+- **Index files come along automatically.** When a command is stubbed, known index files for its
+  outputs are copied too if they are in the same stub directory as the output, even when they
   are not declared outputs (for example, a `.bai` written by `samtools index` inside the same
   `exec`). Both naming forms are found: `x.bam.bai` and `x.bai`. The defaults are
   `bam`→`bai`/`csi`, `cram`→`crai`, `vcf`→`idx`, `vcf.gz`→`tbi`/`csi`, `bcf`→`csi`,
@@ -321,40 +321,40 @@ bpipe run --staged test_data/qc_fail,test_data/baseline pipeline.groovy ...   # 
   an empty list turns one off:
 
   ```groovy
-  staging {
+  stubs {
       indexes = [ dat: ['didx'], bam: ['bai'] ]   // bam: [] would stop copying BAM indexes
   }
   ```
-  A missing index is not an error. The copied indexes are listed after the staging message
-  (`(also copying staged index files: ...)`).
+  A missing index is not an error. The copied indexes are listed after the stub message
+  (`(also copying stub index files: ...)`).
 - **Only the command itself is skipped.** Config, `$threads`/`$memory`, `uses`/`-n`/`-m`
-  throttling, containers, conda and env settings are all still resolved. So a staged run still
+  throttling, containers, conda and env settings are all still resolved. So a stubbed run still
   catches config errors, a missing `memory` entry for `$memory`, and similar problems. The copy
   always runs locally. Bpipe prints the resolved command it skipped:
-  `Stage align using staged outputs from ... instead of executing: <command>`.
+  `Stage align using stub outputs from ... instead of executing: <command>`.
 - **Commands with no outputs always run.** Checks (`check { exec ... }`) therefore run against
-  the staged data, which makes staging a good way to test failure paths:
+  the stub data, which makes stubbing a good way to test failure paths:
 
   ```
   test_data/
     baseline/  s1.align.bam  s1.align.bam.bai  s1.align.call.vcf   (real outputs from a small run)
     qc_fail/   s1.align.call.vcf                                     (crafted to fail the QC check)
   ```
-  `--staged test_data/qc_fail,test_data/baseline` stages alignment and calling from `baseline`,
+  `--stubs test_data/qc_fail,test_data/baseline` stubs alignment and calling from `baseline`,
   overrides the VCF from `qc_fail`, and runs the QC check for real. Then assert on `test.out`, or
   on the check output, that the expected failure was reported.
-- **Re-runs behave as you would want, with no `.bpipe` cleanup for staging changes.** Editing a
-  staged file re-copies it. Outputs that came from a staged file are regenerated by any run that
-  does not stage them from the same directory, so dummy data never leaks into a real run.
+- **Re-runs behave as you would want, with no `.bpipe` cleanup for stub changes.** Editing a
+  stub file re-copies it. Outputs that came from a stub file are regenerated by any run that
+  does not stub them from the same directory, so dummy data never leaks into a real run.
   Switching between scenario directories just works.
-- `-t` shows what would be staged without creating anything:
-  `(outputs would be copied from staged directory ...)` follows each staged command, followed by
+- `-t` shows what would be stubbed without creating anything:
+  `(outputs would be copied from stub directory ...)` follows each stubbed command, followed by
   `(with index files: ...)` when there are any.
-- **Limitations:** only outputs inside the run directory and on local storage can be staged.
-  Staging is decided per *command*, so a
-  stage with several `exec`s can have some commands staged and others run for real.
+- **Limitations:** only outputs inside the run directory and on local storage can be stubbed.
+  Stubbing is decided per *command*, so a
+  stage with several `exec`s can have some commands stubbed and others run for real.
 - **Wildcard outputs** (`produce('*.vcf')`, `produce(~'chr[0-9]+.vcf')`): *every* file in the
-  matching staging directory that matches the wildcard is staged (first staging dir with any match
-  wins). Existing local matches that aren't staged are kept (with a warning) and become outputs too,
-  and staged copies are not removed by a later real run. So clear old outputs when switching
-  between staged and real runs.
+  matching stub directory that matches the wildcard is stubbed (first stub dir with any match
+  wins). Existing local matches that aren't stubbed are kept (with a warning) and become outputs too,
+  and stub copies are not removed by a later real run. So clear old outputs when switching
+  between stubbed and real runs.

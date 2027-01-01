@@ -131,17 +131,17 @@ class Command implements Serializable {
     CommandUtilisation utilisation
 
     /**
-     * If set, this command's outputs are to be copied from staged files instead of
-     * executing it (see {@link StagedOutputs}). Determined when the command is created,
+     * If set, this command's outputs are to be copied from stub files instead of
+     * executing it (see {@link StubOutputs}). Determined when the command is created,
      * but only acted on at launch time by
      * {@link bpipe.executor.ThrottledDelegatingCommandExecutor}, so that all the
      * late-bound processing of the command is still exercised.
      */
-    StagingPlan staging
+    StubPlan stubPlan
 
     /**
-     * For a staged command: the fully resolved command that would have been executed,
-     * before it was replaced with the script that copies the staged outputs.
+     * For a stubbed command: the fully resolved command that would have been executed,
+     * before it was replaced with the script that copies the stub outputs.
      */
     String originalCommand
 
