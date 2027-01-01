@@ -168,7 +168,7 @@ Decisions:
 - **errexit.** The docker container shell gets `-e` when the job shell has errexit, which keeps each executor's existing behaviour: local (`bash -e`) unchanged, SSH and AWS (`bash`, no `-e`) unchanged. Cluster executors run the job script with `bash -e`, so docker commands there now get `-e` too (previously none). That matches the documented behaviour and non-container commands. Singularity keeps its unconditional `-e`.
 - **`--init` by default for docker.** Without it the container shell is PID 1, which ignores SIGTERM: a signal to the `docker run` client (from `killtree`, `qdel`, `scancel` and so on) was proxied to the container and ignored, so the command kept running. Verified directly: without `--init` a TERM'd container ran to completion; with it the container exited with 143. `init = false` in the container config disables it, and it is not added twice if the user's `options` contain it.
 - **Quoting.** Generated values (paths, image, uid) are quoted when they contain shell-special characters. User-configured `options`, `command` and `execOptions` are inserted verbatim, so a value such as `'--network host'` still works as two words, as it did with the cluster executors (which joined `command.shell` with spaces).
-- **The AWS `/tmp/bpipe-aws` mount is removed.** It existed only because the SSH and AWS executors write `echo $? > <exit file>` inside the heredoc fed to `command.shell`, which used to put that statement inside the container. With the boundary, it runs in the job shell on the instance. (Not yet verified on AWS; step 10.)
+- **The AWS `/tmp/bpipe-aws` mount is removed.** It existed only because the SSH and AWS executors write `echo $? > <exit file>` inside the heredoc fed to `command.shell`, which used to put that statement inside the container. With the boundary, it runs in the job shell on the instance. (Verified on an emulated instance in step 10.)
 - **What users see.** `ThrottledDelegatingCommandExecutor.runProcessors()` runs the text processors (environment, conda, uv, memory, threads, storage) first and saves the result as `Command.displayCommand`, then runs the layer processors (staging, containers) and renders. Error messages, `bpipe test`, `commandlog.txt`, `bpipe errors`, the report and output meta data use `displayCommand`, so they show the command as before: no container launcher and canonical (unstaged) paths. Executors run `command`.
 - **Side effects of running the launcher in the job shell** (all improvements or neutral): the local command template, `use` / `module load` and `post_cmd` now run on the host rather than in the container; the local executor's PID file holds the host PID (it used to hold the container-side PID, so `stop()` could not work); `stop()` runs `killtree` on the host rather than through a new `docker run`.
 - **stdin.** The command reads the rest of its script on stdin, as it already did for the local, SSH and AWS executors; cluster executors previously passed a script path instead. A command that reads stdin without redirecting it could consume its own script. Not new for most executors, accepted.
@@ -221,7 +221,25 @@ New decisions:
 
 Tests: `test-src/bpipe/staging/ObjectStoreStagingTest.groovy` uses a `LocalDirObjectStore` (a directory as a bucket; its URLs are paths, and its remote upload is `cp`), running the generated job shell under `bash`, `bash -e` and `sh -e` with the host hooks: the full cycle including a companion index, a failed command, failures to upload (job host) and download (Bpipe) and to upload an input, a stale output object, deduplication (within a run, across runs, concurrent, of a returned output), and cleanup on success, failure and with `cleanup = false`; plus S3 configuration, upload command and environment. Functional test `tests/staging_s3` (skipped without docker): an `adobe/s3mock` server, with `aws` run from the `amazon/aws-cli` image; the staged command reads its input and companion index from `s3://` URLs, the output comes back, the scratch directory and the bucket are empty after success, and a re-run is up to date. Verified to fail when `cleanup = false`.
 
-Not covered here (no AWS in the development sandbox): real S3, the AWS EC2 executor, and a tool reading S3 inside a container (see step 10).
+The AWS EC2 executor and a tool reading S3 inside a container are covered by step 10.
+
+### S3 staging on EC2 (step 10)
+
+Validated without an AWS account: LocalStack emulates S3 and the EC2 API, and a container running sshd stands in for the instances. Everything Bpipe does is real (SDK calls, ssh, the rendered job); only the far end is emulated. This needed an `ec2Endpoint` option on the executor.
+
+Changes that turned out to be needed:
+
+- **`transfer` is turned off for commands staged in an object store** (`ObjectStoreStagingArea.prepare()`). They cannot coexist: the executor fetches outputs from their canonical paths on the instance, where a staged command never writes them, so the command failed with status -1 after succeeding. It would also send inputs over ssh that the command reads from S3. Inputs that are not staged because the command does not reference them as files (for example directories) are therefore not sent either. `transfer` still applies to unstaged commands, and to directory areas, which need the files at their canonical paths on the instance.
+- **`instanceProfile` is required** for a command staged in S3 on a new EC2 instance. Connecting to an existing instance (`instanceId`) is not checked, because it may already have one. Instances from an executor pool are not checked either.
+- **Metadata hop limit.** Commands with a `container` launch instances with `HttpPutResponseHopLimit = 2`, so tools in a container can get the instance profile's credentials. `metadataHopLimit` overrides it. Commands without a container keep the default.
+- **`aws` is checked for before the command runs** (when it has outputs), on any executor, so a missing tool does not waste the run.
+- **Region warning**, once per bucket, if the bucket is not in the command's region. Skipped for a custom `endpoint`, and if the bucket's location cannot be read.
+
+`StagingArea.prepare(Command, CommandExecutor)` is the new extension point for checks and configuration changes that depend on the executor.
+
+Tests: `tests/staging_s3_ec2` (skipped unless docker and the LocalStack image are available): a staged command on an instance that shares no files with Bpipe, a staged command in a container on the instance, and a local stage using the result, all with `transfer = true`; instances terminated; bucket and stage directory empty; and a failing command reporting its exit status. Verified to fail when `transfer` is not turned off. Unit tests in `ObjectStoreStagingTest` and `AWSEC2CommandExecutorTest` cover the checks and the launch request.
+
+**Still only provable on real AWS:** that credentials from an instance profile reach `aws` and a tool in a container (the emulated instance has a credentials file, and the container gets them from its options; the tests check that the hop limit is *requested*, not its effect), IAM permissions, and the bucket region lookup (unit tested with a stub).
 
 ## Implementation Checklist
 
@@ -236,10 +254,7 @@ Not covered here (no AWS in the development sandbox): real S3, the AWS EC2 execu
 - [x] **7. Containers as layer boundaries** (see *Containers as boundaries*). Docker functional tests added first and run against the old code as a baseline (`docker_basic`, `docker_fail` passed; stopping was found not to work). Docker / Singularity are `ContainerBoundary`s for all containerised commands; stage directory mounted automatically; staging + container restriction lifted; `--init`; `displayCommand` for user-facing text; AWS mount removed. Singularity is covered by unit tests only (not installed in the sandbox).
 - [x] **8. Host hooks** (`beforeStart` / `afterComplete`) in `ThrottledDelegatingCommandExecutor` (see *Host hooks*).
 - [x] **9. S3 area:** the `ObjectStore` abstraction, `S3StagingArea` (upload in `beforeStart`, `aws s3 cp` of outputs as a `JOB` post hook, download in `afterComplete`), and cleanup on pipeline success (see *Object store staging*). Area configuration moved into `StagingArea.configure(Map)`.
-- [ ] **10. Validate S3 staging with the AWS EC2 executor and `transfer=false`** (needs real AWS). Record any executor-specific changes that turned out to be needed. Carried over from step 9:
-  - Credentials for tools inside a container on EC2: IMDSv2 with a hop limit of 1 cannot be reached from Docker's bridge network, so the executor should launch instances with `HttpPutResponseHopLimit = 2` when containers are used (or always).
-  - Validation from `design/S3_TRANSFER_MODE.md`: an error if `instanceProfile` is not set for an EC2 command staged in S3; a check for the `aws` tool on the instance; a warning if the bucket's region differs from the executor's.
-  - Whether the `transfer` (rsync) option must be off for staged commands, or can coexist.
+- [x] **10. Validate S3 staging with the AWS EC2 executor**, emulated with LocalStack and an sshd container (see *S3 staging on EC2*): `transfer` turned off for staged commands, `instanceProfile` and `aws` checks, metadata hop limit, region warning, `ec2Endpoint` option. Not yet run on real AWS.
 - [ ] **11. Docs:** `docs/Guides/` page for staging.
 
 ### Prototype notes (steps 1–5)

@@ -4,6 +4,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 
 import bpipe.Command
+import bpipe.executor.CommandExecutor
 import bpipe.layers.CommandLayer
 import bpipe.layers.CommandLayers
 import bpipe.layers.HostHook
@@ -69,6 +70,26 @@ abstract class ObjectStoreStagingArea extends StagingArea {
             this.cleanup = (boolean)areaConfig.cleanup
     }
 
+    /**
+     * Turns off the <code>transfer</code> option of cloud executors, which copies files directly
+     * between Bpipe and the instance. It would send inputs the command reads from the store, and
+     * fail fetching outputs, as they are not at their canonical paths on the instance.
+     */
+    @Override
+    void prepare(Command command, CommandExecutor executor) {
+        Map config = command.processedConfig
+        if(config.getOrDefault('transfer', false)) {
+            log.info "Turning off the transfer option for command $command.id because it is staged in $name"
+            config.transfer = false
+        }
+    }
+
+    /**
+     * Called in the Bpipe process before the files of a command are transferred
+     */
+    protected void beforeTransfer(Command command) {
+    }
+
     String keyFor(Path canonical) {
         assert canonical.isAbsolute()
         String relative = canonical.normalize().toString().replaceAll('^/+', '')
@@ -97,7 +118,7 @@ abstract class ObjectStoreStagingArea extends StagingArea {
             return
 
         String env = exports()
-        layers.add(CommandLayer.JOB, new ShellHook(name: "staging:$name", pre: env + createOutputDirs(plan), post: uploadOutputs(plan)))
+        layers.add(CommandLayer.JOB, new ShellHook(name: "staging:$name", pre: env + checkTool(plan) + createOutputDirs(plan), post: uploadOutputs(plan)))
 
         // Tools read inputs from the store, possibly in a container, which does not
         // inherit the job shell's environment
@@ -116,6 +137,17 @@ abstract class ObjectStoreStagingArea extends StagingArea {
             b.append("export $key=${shellQuote(value)}\n")
         }
         return b.toString()
+    }
+
+    /**
+     * Fail before running the command, rather than when its outputs can't be uploaded
+     */
+    private String checkTool(StagingPlan plan) {
+        String tool = store.remoteTool
+        if(!plan.outputs || !tool)
+            return ''
+        String message = "Bpipe staging: the '$tool' command was not found on the job host: it is needed to upload outputs to $store.id"
+        return "command -v ${shellQuote(tool)} > /dev/null || { echo ${shellQuote(message)} >&2; exit 1; }\n"
     }
 
     private String createOutputDirs(StagingPlan plan) {
@@ -170,6 +202,8 @@ abstract class ObjectStoreStagingArea extends StagingArea {
          */
         @Override
         void beforeStart(Command command) {
+            area.beforeTransfer(command)
+
             if(plan.outputs)
                 area.store.delete(plan.outputs.keySet().collect { String canonical -> area.keyFor(Paths.get(canonical)) })
 

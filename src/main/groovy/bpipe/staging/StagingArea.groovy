@@ -2,6 +2,8 @@ package bpipe.staging
 
 import java.nio.file.Path
 
+import bpipe.Command
+import bpipe.executor.CommandExecutor
 import bpipe.layers.CommandLayers
 
 import groovy.transform.CompileStatic
@@ -43,6 +45,15 @@ abstract class StagingArea implements Serializable {
      * @throws bpipe.PipelineError if the configuration is invalid
      */
     abstract void configure(Map areaConfig)
+
+    /**
+     * Check that the command can be staged in this area by the given executor, and adapt the
+     * command's configuration if needed. Called before the command is staged.
+     *
+     * @throws bpipe.PipelineError if the command cannot work as configured
+     */
+    void prepare(Command command, CommandExecutor executor) {
+    }
 
     /**
      * @return  the directory holding everything staged for the given command

@@ -9,6 +9,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
+import groovy.test.GroovyAssert
+
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -18,6 +20,8 @@ import bpipe.EventManager
 import bpipe.PipelineError
 import bpipe.PipelineEvent
 import bpipe.PipelineFile
+import bpipe.executor.AWSEC2CommandExecutor
+import bpipe.executor.LocalCommandExecutor
 import bpipe.layers.CommandLayer
 import bpipe.layers.CommandLayers
 import bpipe.layers.HostHooks
@@ -234,6 +238,90 @@ class ObjectStoreStagingTest {
         assert r.exit == 1 : r.output
         assert r.output.contains('Bpipe staging: failed to upload output')
         assert !new File(output.path).exists()
+    }
+
+    @Test
+    void 'a missing upload tool on the job host fails before the command runs'() {
+        PipelineFile input = file('in.txt', 'hello')
+        PipelineFile output = file('out.txt')
+        ((LocalDirObjectStore)area.store).remoteTool = 'no-such-upload-tool'
+
+        Map r = runCycle(stage("echo COMMAND RAN; cat $input > $output", [input], [output]))
+        assert r.exit == 1 : r.output
+        assert r.output.contains("the 'no-such-upload-tool' command was not found on the job host")
+        assert !r.output.contains('COMMAND RAN')
+    }
+
+    // ---------- executors ----------
+
+    Command configured(Map config) {
+        return new Command(id: '2', name: 'align', command: 'true', rawProcessedConfig: config)
+    }
+
+    @Test
+    void 'the transfer option is turned off for commands staged in an object store'() {
+        Command command = configured(transfer: true)
+        area.prepare(command, null)
+        assert command.processedConfig.transfer == false
+
+        command = configured([:])
+        area.prepare(command, null)
+        assert !command.processedConfig.containsKey('transfer')
+    }
+
+    @Test
+    void 'new EC2 instances need an instance profile to use an S3 area'() {
+        StagingArea s3 = StagingAreas.create('s', [s: [type: 's3', bucket: 'b']])
+        AWSEC2CommandExecutor ec2 = new AWSEC2CommandExecutor()
+
+        PipelineError e = GroovyAssert.shouldFail(PipelineError) { s3.prepare(configured([:]), ec2) }
+        assert e.message.contains('no instanceProfile is configured')
+        assert e.message.contains('align')
+
+        s3.prepare(configured(instanceProfile: 'p'), ec2)
+        s3.prepare(configured(instanceId: 'i-1'), ec2) // existing instance: may already have a profile
+        s3.prepare(configured([:]), new LocalCommandExecutor())
+    }
+
+    /**
+     * @return what is printed when a command using the bucket is about to transfer files
+     */
+    String regionWarning(String bucket, String bucketRegion, Map config, String endpoint=null) {
+        S3StagingArea s3 = new S3StagingArea(name: 's')
+        S3ObjectStore store = new S3ObjectStore() {
+            String getBucketRegion() {
+                if(bucketRegion == null)
+                    throw new IllegalStateException('access denied')
+                return bucketRegion
+            }
+        }
+        store.bucket = bucket
+        store.region = 'us-east-1'
+        store.endpoint = endpoint
+        s3.store = store
+        PrintStream old = System.out
+        ByteArrayOutputStream out = new ByteArrayOutputStream()
+        System.out = new PrintStream(out, true)
+        try {
+            s3.beforeTransfer(configured(config))
+            s3.beforeTransfer(configured(config))
+        }
+        finally {
+            System.out = old
+        }
+        return out.toString()
+    }
+
+    @Test
+    void 'a bucket in another region than the command gives one warning'() {
+        String warning = regionWarning('w1', 'eu-west-1', [region: 'ap-southeast-2'])
+        assert warning.count('WARNING') == 1
+        assert warning.contains('w1 is in region eu-west-1') && warning.contains('run in ap-southeast-2')
+
+        assert regionWarning('w2', 'eu-west-1', [:]).contains('run in us-east-1')
+        assert !regionWarning('w3', 'eu-west-1', [region: 'eu-west-1'])
+        assert !regionWarning('w4', null, [region: 'eu-west-1']) : 'not being able to check is not an error'
+        assert !regionWarning('w5', 'eu-west-1', [region: 'us-east-1'], 'http://localhost:1')
     }
 
     @Test

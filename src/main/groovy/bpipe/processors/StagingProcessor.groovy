@@ -5,6 +5,7 @@ import bpipe.CommandProcessor
 import bpipe.Config
 import bpipe.PipelineFile
 import bpipe.ResourceUnit
+import bpipe.executor.CommandExecutor
 import bpipe.staging.StagingArea
 import bpipe.staging.StagingAreas
 import bpipe.staging.StagingPlan
@@ -27,6 +28,12 @@ class StagingProcessor implements CommandProcessor {
 
     StagingPlan plan
 
+    private final CommandExecutor executor
+
+    StagingProcessor(CommandExecutor executor=null) {
+        this.executor = executor
+    }
+
     @Override
     public void transform(Command command, List<ResourceUnit> resources) {
 
@@ -37,6 +44,7 @@ class StagingProcessor implements CommandProcessor {
             return
 
         this.area = StagingAreas.create(String.valueOf(stagingName))
+        this.area.prepare(command, executor)
 
         String stageDir = area.stageDir(String.valueOf(Config.config.pid), command.id)
 

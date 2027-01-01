@@ -1,0 +1,3 @@
+#!/bin/bash
+# Directs connections to EC2 host names to the container standing in for the instance
+exec "$REAL_SCP" -F "$STAGING_EC2_TEST_DIR/work/ssh_config" "$@"

@@ -47,6 +47,11 @@ interface ObjectStore extends Serializable {
     String remoteUploadCommand(String localPath, String key)
 
     /**
+     * @return  name of the tool {@link #remoteUploadCommand} needs on the job host, or null
+     */
+    String getRemoteTool()
+
+    /**
      * @return  environment variables for commands on the job host that access the store
      *          (eg: the region)
      */

@@ -174,4 +174,25 @@ class AWSEC2CommandExecutorTest {
         // Subsequent calls do not probe again
         assert awse.status() == CommandStatus.COMPLETE.name()
     }
+
+    /**
+     * @return the metadata options of the request to launch an instance with the given config
+     */
+    def metadataOptions(Map config) {
+        def awse = new AWSEC2CommandExecutor(command: new Command(name: 'test', id: '1'), keypair: '/keys/test.pem')
+        awse.imdsv2 = config.getOrDefault('imdsv2', awse.imdsv2)
+        return awse.createRunInstancesRequest(config, 'ami-1').metadataOptions()
+    }
+
+    @Test
+    void 'containers can reach the instance metadata service'() {
+        assert metadataOptions(container: [type: 'docker'], imdsv2: true).httpPutResponseHopLimit() == 2
+        assert metadataOptions(container: [type: 'docker'], imdsv2: true).httpTokensAsString() == 'required'
+
+        // Otherwise the default of the image or account applies
+        assert metadataOptions(imdsv2: true).httpPutResponseHopLimit() == null
+
+        assert metadataOptions(container: [type: 'docker'], metadataHopLimit: 3).httpPutResponseHopLimit() == 3
+        assert metadataOptions(metadataHopLimit: 1).httpPutResponseHopLimit() == 1
+    }
 }

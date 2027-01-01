@@ -80,6 +80,11 @@ class LocalDirObjectStore implements ObjectStore {
         return "mkdir -p ${StagingArea.shellQuote(new File(dest).parent)} && cp ${StagingArea.shellQuote(localPath)} ${StagingArea.shellQuote(dest)}"
     }
 
+    /**
+     * The tool commands need, settable so that tests can name a missing one
+     */
+    String remoteTool = 'cp'
+
     Map<String,String> getRemoteEnvironment() {
         return [TEST_STORE_ROOT: root.path]
     }

@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.s3.S3AsyncClientBuilder
 import software.amazon.awssdk.services.s3.model.Delete
 import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest
 import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse
+import software.amazon.awssdk.services.s3.model.GetBucketLocationRequest
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse
@@ -136,6 +137,26 @@ class S3ObjectStore implements ObjectStore {
             words.addAll(['--endpoint-url', StagingArea.shellQuote(endpoint)])
         words.addAll(['s3', 'cp', '--only-show-errors', StagingArea.shellQuote(localPath), StagingArea.shellQuote(toUrl(key))])
         return words.join(' ')
+    }
+
+    @Override
+    String getRemoteTool() {
+        return 'aws'
+    }
+
+    /**
+     * @return  the region the bucket is in
+     */
+    String getBucketRegion() {
+        String location = await(getClient().getBucketLocation(
+            (GetBucketLocationRequest)GetBucketLocationRequest.builder().bucket(bucket).build())).locationConstraintAsString()
+
+        // S3 has special names for its oldest regions
+        if(!location)
+            return 'us-east-1'
+        if(location == 'EU')
+            return 'eu-west-1'
+        return location
     }
 
     @Override

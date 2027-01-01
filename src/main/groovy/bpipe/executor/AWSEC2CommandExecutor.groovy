@@ -30,6 +30,7 @@ import java.util.logging.Logger
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.ec2.Ec2Client
+import software.amazon.awssdk.services.ec2.Ec2ClientBuilder
 import software.amazon.awssdk.services.ec2.model.DescribeInstancesRequest
 import software.amazon.awssdk.services.ec2.model.DescribeInstancesResponse
 import software.amazon.awssdk.services.ec2.model.Ec2Exception
@@ -352,10 +353,15 @@ class AWSEC2CommandExecutor extends CloudExecutor {
             Utils.resolvePossibleAuthenticatedURL(config.accessSecret)?.trim()
         )
         
-        ec2 = Ec2Client.builder()
+        Ec2ClientBuilder ec2Builder = Ec2Client.builder()
             .credentialsProvider(credentials)
             .region(Region.of((String)config.region))
-            .build()
+
+        // An EC2 compatible API other than the region's default (eg: LocalStack)
+        if(config.containsKey('ec2Endpoint'))
+            ec2Builder.endpointOverride(URI.create(String.valueOf(config.ec2Endpoint)))
+
+        ec2 = ec2Builder.build()
     }
 
     /**
@@ -415,7 +421,34 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         
         createClient(config)
         
-       
+        RunInstancesRequest runInstancesRequest = createRunInstancesRequest(config, image)
+        RunInstancesResponse result
+
+        List<String> retryErrorCodes = [ "InsufficientInstanceCapacity", "VcpuLimitExceeded", "RequestLimitExceeded" ]
+        try {
+            result = this.ec2.runInstances(runInstancesRequest)
+        }
+        catch(Ec2Exception ex) {
+            String errorCode = ex.awsErrorDetails()?.errorCode()
+            if(!(errorCode in retryErrorCodes))
+                throw ex
+            else
+                throw new CapacityTemporarilyUnavailableException("Unable to acquire instance for job $id (image=$image, instanceType=${runInstancesRequest.instanceTypeAsString()}) due to $errorCode", ex)
+        }
+
+        boolean isPublicIp = config.getOrDefault('publicIp', true)
+        this.instanceId = result.instances()[0].instanceId()
+        this.hostname = queryHostName(isPublicIp)
+        
+        log.info "Instance $instanceId started with host name $hostname"
+    }
+
+    /**
+     * Create the request that launches an instance for the command, from its configuration
+     */
+    @CompileStatic
+    protected RunInstancesRequest createRunInstancesRequest(Map config, String image) {
+
         String nameTag = "${command.name}-${Config.config.pid}-${command.id}"
         if(config.containsKey('nameTagPrefix')) {
             nameTag = (String)config.nameTagPrefix + nameTag
@@ -446,11 +479,19 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         }
 
         if(this.imdsv2 != null) {
-            runBuilder.metadataOptions(
-                InstanceMetadataOptionsRequest.builder()
-                    .httpTokens(this.imdsv2 ? 'required' : 'optional')
-                    .build()
-            )
+            InstanceMetadataOptionsRequest.Builder metadataOptions = InstanceMetadataOptionsRequest.builder()
+                .httpTokens(this.imdsv2 ? 'required' : 'optional')
+
+            // A container on docker's bridge network is one hop further from the metadata
+            // service, so with the default limit of 1 its tools can't get the credentials
+            // of the instance profile
+            if(config.containsKey('metadataHopLimit'))
+                metadataOptions.httpPutResponseHopLimit(config.metadataHopLimit as Integer)
+            else
+            if(config.get('container'))
+                metadataOptions.httpPutResponseHopLimit(2)
+
+            runBuilder.metadataOptions(metadataOptions.build())
         }
         if(config.containsKey('securityGroup')) {
             runBuilder.securityGroups((String)config.securityGroup)
@@ -469,26 +510,7 @@ class AWSEC2CommandExecutor extends CloudExecutor {
         if(userData)
             runBuilder.userData(userData)
 
-        RunInstancesRequest runInstancesRequest = runBuilder.build()
-        RunInstancesResponse result
-
-        List<String> retryErrorCodes = [ "InsufficientInstanceCapacity", "VcpuLimitExceeded", "RequestLimitExceeded" ]
-        try {
-            result = this.ec2.runInstances(runInstancesRequest)
-        }
-        catch(Ec2Exception ex) {
-            String errorCode = ex.awsErrorDetails()?.errorCode()
-            if(!(errorCode in retryErrorCodes))
-                throw ex
-            else
-                throw new CapacityTemporarilyUnavailableException("Unable to acquire instance for job $id (image=$image, instanceType=$instanceType) due to $errorCode", ex)
-        }
-
-        boolean isPublicIp = config.getOrDefault('publicIp', true)
-        this.instanceId = result.instances()[0].instanceId()
-        this.hostname = queryHostName(isPublicIp)
-        
-        log.info "Instance $instanceId started with host name $hostname"
+        return runBuilder.build()
     }
     
     /**

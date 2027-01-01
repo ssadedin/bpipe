@@ -338,7 +338,7 @@ class ThrottledDelegatingCommandExecutor implements CommandExecutor {
 
         // Processors that change where and how the command runs, mostly via layers
         List<CommandProcessor> processors = [
-            new StagingProcessor(),
+            new StagingProcessor(commandExecutor),
         ]
         
         String containerType = ((Map)cmd.processedConfig.container)?.type
