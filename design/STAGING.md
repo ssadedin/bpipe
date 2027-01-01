@@ -255,7 +255,7 @@ Tests: `tests/staging_s3_ec2` (skipped unless docker and the LocalStack image ar
 - [x] **8. Host hooks** (`beforeStart` / `afterComplete`) in `ThrottledDelegatingCommandExecutor` (see *Host hooks*).
 - [x] **9. S3 area:** the `ObjectStore` abstraction, `S3StagingArea` (upload in `beforeStart`, `aws s3 cp` of outputs as a `JOB` post hook, download in `afterComplete`), and cleanup on pipeline success (see *Object store staging*). Area configuration moved into `StagingArea.configure(Map)`.
 - [x] **10. Validate S3 staging with the AWS EC2 executor**, emulated with LocalStack and an sshd container (see *S3 staging on EC2*): `transfer` turned off for staged commands, `instanceProfile` and `aws` checks, metadata hop limit, region warning, `ec2Endpoint` option. Not yet run on real AWS.
-- [ ] **11. Docs:** `docs/Guides/` page for staging.
+- [x] **11. Docs:** `docs/Guides/Staging.md`, with additions to `AWS.md` and `Containers.md`.
 
 ### Prototype notes (steps 1–5)
 

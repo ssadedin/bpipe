@@ -44,7 +44,7 @@ bucket on an instance.
 
 ## Storage Management
 
-Bpipe offers two options for provisioning access to input and output files to EC2
+Bpipe offers three options for provisioning access to input and output files to EC2
 instances. These are:
 
 - using S3 buckets. In this case, a bucket is mounted within your instance automatically
@@ -53,6 +53,9 @@ instances. These are:
 - SSH (scp) transfer. In this case, Bpipe uses `scp` to transfer files to the instance
   and back again. This option works well for hybrid pipelines when only specific steps use
   remote EC2 instances.
+- staging in S3. In this case, Bpipe uploads inputs to a bucket, commands read them using `s3://` URLs, 
+  and outputs are returned through the bucket. This option also works well for hybrid pipelines, 
+  if your tools can read from S3. See [Staging Files for Commands](Staging.md).
 
 To use the transfer option, set `transfer=true` in your configuration. In that scenario, you do
 not need to configure an S3 bucket.
@@ -90,6 +93,23 @@ EC2 instances are commonly authorised to access other Amazon services by assigni
 on creation. This is performed through a corresponding instance profile. If you would like to
 assign an IAM role to EC2 instances created by Bpipe, set the `instanceProfile` attribute to the
 name of the role (and profile) you would like Bpipe to use.
+
+Tools running inside a docker container on the instance can only use the role if the instance's metadata service 
+allows an extra network hop. Bpipe sets this hop limit to 2 when a command is configured to 
+run in a container. To set it yourself, use the `metadataHopLimit` attribute:
+
+```
+metadataHopLimit=3
+```
+
+### Custom EC2 Endpoint
+
+To use an EC2 compatible service instead of AWS, for example to test a configuration with LocalStack, set 
+`ec2Endpoint` to its URL:
+
+```
+ec2Endpoint='http://localhost:4566'
+```
 
 ## Preparing an image
 
@@ -144,7 +164,7 @@ If acquisition of an instance fails due to a temporary capacity limit such as
 a retry / wait loop where it will re-attempt at 5 minute intervals. By default,
 Bpipe will retry up to 20 times to acquire an instance. You can modify this 
 by setting the `instanceRetryAttempts` property in the cloud executor configuration,
-and you can modify the interval of retries with the `instanceRetryInterval` property.
+and you can modify the interval of retries with the `instanceRetryMinutes` property.
 
 
 

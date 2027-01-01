@@ -95,6 +95,7 @@ nav:
   - Using Bpipe with Google Cloud (GCS): Guides/GoogleCloud.md
   - Using generic SSH to execute commands: Guides/SSHExecutor.md
   - Running Commands in Containers: Guides/Containers.md
+  - Staging Files for Commands: Guides/Staging.md
 - Examples:
   - Paired End Alignment: Examples/PairedEndAlignment.md
   - RNA Seq Corset: Examples/RNASeqCorset.md

@@ -105,7 +105,28 @@ need to customise this:
   bpipe to use the default entrypoint specified by the container
 - command : a String or list of strings specifying the shell command used to launch
             commands within containers. By default, Bpipe launches commands by
-            passing them to `/bin/sh -e`.
+            passing them to `/bin/bash` (see *How Commands are Launched*, below). To use 
+            a different shell, for example because the container does not include `bash`, set `shell`.
+
+### How Commands are Launched
+
+Bpipe starts the container from the shell that runs your job, and passes your command to the shell 
+inside the container as its standard input. The exit code of the container is the exit code of the command.
+
+If the command consists of several statements, by default it stops at the first one that fails (as if `set -e` was 
+used), the same as it would without a container. For docker, this follows the setting of the job's shell. It is on 
+for local commands and cluster systems, but not for commands run by the SSH and AWSEC2 executors: add 
+`set -e` to the command if you need it there. Singularity containers always stop at the first failure.
+
+If a statement in a multi-statement command is allowed to fail, handle that explicitly:
+
+```groovy
+exec """
+    grep PATTERN $input.txt > $output.txt || true
+
+    echo "Finished searching"
+"""
+```
 
 ### Image References
 
@@ -197,6 +218,11 @@ This makes `/storage/reference_data` on the host appear as `/refs` inside the co
 commands running in the container must refer to files using the container path (e.g. `/refs/hg38.fa`).
 
 
+### Staging Directories
+
+If a command is [staged](Staging.md), for example to use scratch storage on a compute node, the staging directory is 
+bound into the container automatically.
+
 ## Specifying Platform
 
 If you want to use a container for a different platform than would be selected by default,
@@ -235,6 +261,17 @@ the `inherit_user` setting to the container config:
    }
 ```
 
+By default, Bpipe starts docker containers with the `--init` option, so that commands stop properly 
+when the pipeline is stopped. If this causes a problem with your container, turn it off with the `init` setting:
+
+```groovy
+container {
+    type='docker'
+    image='ubuntu:14.04'
+    init=false
+}
+```
+
 
 
 ## Custom Singularity Options
@@ -254,10 +291,14 @@ container {
 
 If you use apptainer instead of singularity, or if you want to specify
 a custom path to the singularity executable, you can do that with the
-`singularityExecutable` option:
+`singularityExecutable` option inside the `container` configuration:
 
-```
-singularityExecutable="apptainer"
+```groovy
+container {
+    type='singularity'
+    image='vep.sif'
+    singularityExecutable="apptainer"
+}
 ```
 
 
