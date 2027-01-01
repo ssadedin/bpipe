@@ -463,17 +463,8 @@ class AWSEC2CommandExecutor extends CloudExecutor {
                         .build()
                 )
 
-        InstanceType instanceType = InstanceType.T1_MICRO
-        if(config.containsKey('instanceType')) {
-            try {
-                instanceType = InstanceType.fromValue((String)config.instanceType)
-                runBuilder.instanceType(instanceType)
-            }
-            catch(Exception e) {
-                log.info("Instance type $config.instanceType for $command.name was not a recognised instance type")
-                runBuilder.instanceType((String)config.instanceType)
-            }
-        }
+        // As text, because the enum has no value for types newer than the AWS SDK
+        runBuilder.instanceType(String.valueOf(config.getOrDefault('instanceType', InstanceType.T1_MICRO)))
 
         InstanceMetadataOptionsRequest metadataOptions = createMetadataOptions(config)
         if(metadataOptions != null)

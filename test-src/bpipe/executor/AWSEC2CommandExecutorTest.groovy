@@ -203,4 +203,12 @@ class AWSEC2CommandExecutorTest {
         assert metadataOptions(container: [type: 'docker'], metadataHopLimit: 3).httpPutResponseHopLimit() == 3
         assert metadataOptions(metadataHopLimit: 1).httpPutResponseHopLimit() == 1
     }
+
+    @Test
+    void 'instance types are sent as configured, even if the AWS SDK does not know them'() {
+        def awse = new AWSEC2CommandExecutor(command: new Command(name: 'test', id: '1'), keypair: '/keys/test.pem')
+        assert awse.createRunInstancesRequest([instanceType: 'm5.large'], 'ami-1').instanceTypeAsString() == 'm5.large'
+        assert awse.createRunInstancesRequest([instanceType: 'z99.huge'], 'ami-1').instanceTypeAsString() == 'z99.huge'
+        assert awse.createRunInstancesRequest([:], 'ami-1').instanceTypeAsString() == 't1.micro'
+    }
 }
