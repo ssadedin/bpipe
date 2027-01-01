@@ -166,10 +166,21 @@ class JobSecrets {
      * missing (see {@link JobEnvironment#loader(java.lang.String, java.lang.String)})
      */
     static String loader(String path, String onMissing) {
-        // Failure to delete (eg: the container user cannot write to the directory) is not
+        // Failure to delete is not
         // fatal: Bpipe deletes the file again when the job finishes
-        return JobEnvironment.loader(path, onMissing, MISSING_MESSAGE) +
-               "rm -f ${JobEnvironment.shellQuote(path)} 2>/dev/null || :\n"
+        return JobEnvironment.loader(path, onMissing, MISSING_MESSAGE) + remover(path)
+    }
+
+    /**
+     * The loader to use for the given command, which may run in a container (see
+     * {@link JobEnvironment#containerLoader})
+     */
+    static String loader(Command command, String path, String onMissing='exit 1') {
+        return JobEnvironment.loader(command, path, onMissing, MISSING_MESSAGE) + remover(path)
+    }
+
+    private static String remover(String path) {
+        return "rm -f ${JobEnvironment.shellQuote(path)} 2>/dev/null || :\n"
     }
 
     /**

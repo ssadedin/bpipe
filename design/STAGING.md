@@ -204,7 +204,7 @@ HOST  afterComplete: if rc = 0: download each output that has an object, atomica
 pipeline succeeded:  delete every object the run used (unless cleanup = false)
 ```
 
-Classes: `ObjectStore` (interface: `toUrl`, `stat`, `upload`, `download`, `delete`, `remoteUploadCommand`, `remoteEnvironment`), `S3ObjectStore` (AWS SDK v2: `S3TransferManager` for multipart transfers, `DeleteObjects` in batches of 1000, path-style access for a custom `endpoint`), `ObjectStoreStagingArea` (generic hooks and key layout), `S3StagingArea` (`type = 's3'`: configuration), `ObjectStoreTransfers` (process-wide deduplication and cleanup). Carried over from `design/S3_TRANSFER_MODE.md`:
+Classes: `ObjectStore` (interface: `toUrl`, `stat`, `upload`, `download`, `delete`, `remoteUploadCommand`, `remoteEnvironment`), `S3ObjectStore` (AWS SDK v2: `S3TransferManager` over an `S3AsyncClient` with multipart enabled, because a single request cannot upload more than 5GB; `DeleteObjects` in batches of 1000; path-style access and no optional checksums for a custom `endpoint`), `ObjectStoreStagingArea` (generic hooks and key layout), `S3StagingArea` (`type = 's3'`: configuration), `ObjectStoreTransfers` (process-wide deduplication and cleanup). Carried over from `design/S3_TRANSFER_MODE.md`:
 
 - **Key layout:** `<prefix>/<canonical absolute path>`, so the same file is the same object across commands and runs. `prefix` defaults to `bpipe`.
 - **Deduplication:** uploads set `bpipe-size` and `bpipe-mtime` metadata, and are skipped if the object's metadata matches the local file (including in later runs, for example after `bpipe retry`). Within a run, commands sharing an input wait on one upload (a `FutureTask` per store, key and file version), and a downloaded output is recorded as matching its object, so it is not uploaded again when a later staged command reads it.
@@ -240,6 +240,20 @@ Changes that turned out to be needed:
 Tests: `tests/staging_s3_ec2` (skipped unless docker and the LocalStack image are available): a staged command on an instance that shares no files with Bpipe, a staged command in a container on the instance, and a local stage using the result, all with `transfer = true`; instances terminated; bucket and stage directory empty; and a failing command reporting its exit status. Verified to fail when `transfer` is not turned off. Unit tests in `ObjectStoreStagingTest` and `AWSEC2CommandExecutorTest` cover the checks and the launch request.
 
 **Still only provable on real AWS:** that credentials from an instance profile reach `aws` and a tool in a container (the emulated instance has a credentials file, and the container gets them from its options; the tests check that the hop limit is *requested*, not its effect), IAM permissions, and the bucket region lookup (unit tested with a stub).
+
+### Environment and secrets in containers
+
+Executors deliver a command's `env` settings and secrets in files (`job.env`, `secrets.env`) that a loader at the top of the job script reads (`JobEnvironment`, `JobSecrets`). That loader runs in the job shell, which is outside the container, so for a command with a `ContainerBoundary`:
+
+- The loader only reads the files, into an unexported shell variable. Nothing is exported in the job shell, so settings meant for the container (`PATH`, `HOME`) do not affect the docker or singularity client.
+- The boundary passes the variables in front of the container's script, on its stdin. Passing them as `-e` options would show secret values in `docker inspect`, and mounting the files would need them to be readable by the container's user, and mounted for remote executors.
+- `JOB` hooks (for example `aws s3 cp` of outputs) therefore do not see `env` or secrets of a containerised command. They do for other commands.
+
+Tests: `ContainerWrapperTest`, and `tests/docker_env` (local and custom executors).
+
+### Stub outputs (`--stubs`)
+
+Stub outputs (`bpipe.StubOutputs`, `Command.stubPlan`) replace a command with a copy of files provided by the user. They are handled before host hooks start, so nothing is uploaded for a command that will not run, and they show and record `displayCommand`. The feature was first called *staged outputs*, and was renamed to avoid confusion with staging. Tested by `tests/stub_outputs_staging`.
 
 ## Implementation Checklist
 

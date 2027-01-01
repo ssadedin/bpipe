@@ -142,9 +142,9 @@ class SSHCommandExecutor implements CommandExecutor, ForwardHost {
         String onMissing = "echo 1 > ${JobEnvironment.shellQuote(exitFile)}; exit 1"
         JobEnvironment.write(jobDir, command)
         String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
-        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile, onMissing) : ''
+        String envLoader = envWriter ? JobEnvironment.loader(command, remoteEnvFile, onMissing) : ''
         String secretsWriter = JobSecrets.remoteWriter(command, remoteSecretsFile)
-        String secretsLoader = secretsWriter ? JobSecrets.loader(remoteSecretsFile, onMissing) : ''
+        String secretsLoader = secretsWriter ? JobSecrets.loader(command, remoteSecretsFile, onMissing) : ''
 
         String cmdHead = 
         """

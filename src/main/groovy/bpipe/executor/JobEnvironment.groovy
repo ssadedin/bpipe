@@ -28,6 +28,7 @@ import java.util.regex.Pattern
 
 import bpipe.Command
 import bpipe.PipelineError
+import bpipe.layers.ContainerBoundary
 import groovy.transform.CompileStatic
 import groovy.util.logging.Log
 
@@ -47,9 +48,9 @@ import groovy.util.logging.Log
  * How it is delivered: each supporting executor already writes the user's command into a
  * script it generates (<code>cmd.sh</code> etc.). The executor writes <code>job.env</code> into
  * the job directory and puts {@link #loader(java.lang.String)} at the top of that script. The
- * loader therefore runs in the same shell as the command - including inside a container, since
- * container wrappers run the generated script inside the container with the run directory
- * mounted at the same path.
+ * loader therefore runs in the same shell as the command. If the command runs in a container,
+ * that shell is outside it, so the variables are only read there, and then passed into the
+ * container (see {@link #containerLoader}).
  * <p>
  * File format: the <code>docker run --env-file</code> format. One <code>KEY=VALUE</code> per
  * line, split at the first <code>=</code>; values are literal (no quoting, no expansion, which
@@ -78,6 +79,8 @@ class JobEnvironment {
      * it cannot collide with anything the user sets; it is unset after loading.
      */
     private static final String LOADER_VAR = '__bpipe_env_line'
+
+    private static final String MISSING_MESSAGE = 'environment file for this command is missing:'
 
     /**
      * Resolve the <code>env</code> value from a command's processed configuration into an
@@ -194,7 +197,7 @@ class JobEnvironment {
      *                  should end by exiting.
      */
     static String loader(String path, String onMissing) {
-        return loader(path, onMissing, 'environment file for this command is missing:')
+        return loader(path, onMissing, MISSING_MESSAGE)
     }
 
     /**
@@ -218,6 +221,37 @@ class JobEnvironment {
             done < $q
             unset $v
             """.stripIndent()
+    }
+
+    /**
+     * Shell code that reads an env file in the job shell, for a command that runs in a
+     * container. Nothing is exported, so settings meant for the container (eg: PATH, HOME) do
+     * not affect the container client. Instead the contents are kept in the (unexported)
+     * variable {@link bpipe.layers.ContainerBoundary#ENV_TEXT_VAR}, which the boundary passes to
+     * the container's shell on stdin. So the file does not have to be visible in the container,
+     * and the values do not appear in its settings (eg: <code>docker inspect</code>) or in the
+     * arguments of any process.
+     * <p>
+     * May be used several times: variables read later override earlier ones.
+     */
+    private static String containerLoader(String path, String onMissing, String missingMessage) {
+        String q = shellQuote(path)
+        String v = ContainerBoundary.ENV_TEXT_VAR
+        return """\
+            [ -f $q ] || { echo "Bpipe: $missingMessage" $q >&2; $onMissing; }
+            $v="\${$v:-}\$(sed '/^#/d' $q)
+            "
+            """.stripIndent()
+    }
+
+    /**
+     * The loader to use for the given command: see {@link #loader(java.lang.String, java.lang.String)}
+     * and {@link #containerLoader}.
+     */
+    static String loader(Command command, String path, String onMissing='exit 1', String missingMessage=MISSING_MESSAGE) {
+        if(command.layers?.boundary != null)
+            return containerLoader(path, onMissing, missingMessage)
+        return loader(path, onMissing, missingMessage)
     }
 
     /**
@@ -250,11 +284,11 @@ class JobEnvironment {
         StringBuilder result = new StringBuilder()
         File envFile = write(dir, command)
         if(envFile != null)
-            result.append(loader(envFile.absolutePath))
+            result.append(loader(command, envFile.absolutePath))
 
         File secretsFile = JobSecrets.write(dir, command)
         if(secretsFile != null)
-            result.append(JobSecrets.loader(secretsFile.absolutePath))
+            result.append(JobSecrets.loader(command, secretsFile.absolutePath))
 
         return result.toString()
     }

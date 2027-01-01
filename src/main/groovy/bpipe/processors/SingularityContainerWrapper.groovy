@@ -84,6 +84,8 @@ class SingularityContainerWrapper extends ContainerBoundary implements CommandPr
 
         execOptions = config.execOptions ?: ''
 
+        passEnvironment = command.env || command.secrets
+
         command.layers.boundary = this
     }
 

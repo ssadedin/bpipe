@@ -243,9 +243,9 @@ class GoogleCloudCommandExecutor extends CloudExecutor {
         String remoteSecretsFile = ".bpipe/gcloud/${command.id}.${JobSecrets.FILE_NAME}"
         JobEnvironment.write(jobDir, command)
         String envWriter = JobEnvironment.remoteWriter(command, remoteEnvFile)
-        String envLoader = envWriter ? JobEnvironment.loader(remoteEnvFile) : ''
+        String envLoader = envWriter ? JobEnvironment.loader(command, remoteEnvFile) : ''
         String secretsWriter = JobSecrets.remoteWriter(command, remoteSecretsFile)
-        String secretsLoader = secretsWriter ? JobSecrets.loader(remoteSecretsFile) : ''
+        String secretsLoader = secretsWriter ? JobSecrets.loader(command, remoteSecretsFile) : ''
 
         // Note the env code is multi-line and unindented, so it is added after stripIndent()
         String cmdHead = """

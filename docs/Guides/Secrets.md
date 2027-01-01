@@ -118,8 +118,9 @@ set with `env`, with some extra protection:
   command's directory under `.bpipe/commandtmp/<command id>/`. Only you can read the file
   (mode 600).
 * The script that runs the command loads the file into the command's environment and then
-  deletes it, before your command starts. If a container is configured, this happens inside the
-  container.
+  deletes it, before your command starts. If a container is configured, this happens outside the
+  container, and the values are passed to the shell inside it through its standard input, so they
+  do not appear in `docker inspect`.
 * Bpipe also deletes the file when the command finishes, in case the job never started.
 * The values are never added to the command text, so they do not appear in `commandlog.txt`,
   `bpipe query`, the saved command records or reports. In test mode (`bpipe test`) and dev mode

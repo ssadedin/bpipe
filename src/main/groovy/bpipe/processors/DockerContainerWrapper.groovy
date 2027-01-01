@@ -118,6 +118,8 @@ class DockerContainerWrapper extends ContainerBoundary implements CommandProcess
 
         imageWords = [quote(config.image)] + dockerCommand + ['$' + ERREXIT_VAR]
 
+        passEnvironment = command.env || command.secrets
+
         command.layers.boundary = this
         
         log.info "Command $command.id will run in docker image $config.image"

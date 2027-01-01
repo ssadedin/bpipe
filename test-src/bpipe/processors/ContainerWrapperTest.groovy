@@ -2,6 +2,7 @@ package bpipe.processors
 
 import bpipe.Command
 import bpipe.Runner
+import bpipe.executor.JobEnvironment
 import bpipe.layers.CommandLayer
 import bpipe.layers.ShellHook
 
@@ -119,6 +120,51 @@ class ContainerWrapperTest {
         Map r = run(rendered, ['bash', '-e'])
         assert r.exit == 3 : r.output
         assert r.lines == ['X is inner']
+    }
+
+    /**
+     * Render a container command with the given environment, with the loader that executors put
+     * in front of it
+     */
+    String dockerWithEnv(Map<String,String> env, String text) {
+        Command command = containerCommand([type: 'docker', image: 'fakeimage', shell: '/bin/sh'], text)
+        command.env = env
+        new DockerContainerWrapper(null).transform(command, [])
+        return JobEnvironment.scriptWithLoader(tmp.newFolder(), command, command.layers.render(command.command))
+    }
+
+    @Test
+    void 'configured environment is set in the container but not in the job shell'() {
+        // PATH and HOME are for the container: they must not affect how docker runs
+        Map<String,String> env = [
+            QUOTED: "it's \"quoted\" \$HOME `x` \\n =", EMPTY: '', PATH: '/container/bin:/usr/bin:/bin', HOME: '/container/home'
+        ]
+        fakeDockerReports('HOME', 'QUOTED')
+        String rendered = dockerWithEnv(env, 'printf "%s|%s|%s|%s\\n" "$QUOTED" "${EMPTY-unset}" "$PATH" "$HOME"\nexit 3')
+        for(List<String> shell in [['bash'], ['bash', '-e'], ['bash', '-e', '-o', 'pipefail'], ['sh', '-e']]) {
+            Map r = run(rendered, shell)
+            assert r.exit == 3 : r.output
+            assert r.lines[0] == "docker sees HOME=${System.getenv('HOME')} QUOTED="
+            assert r.lines[1] == "$env.QUOTED||$env.PATH|$env.HOME"
+            assert r.lines.size() == 2
+        }
+    }
+
+    @Test
+    void 'container exiting before reading its whole script is not an error'() {
+        String rendered = dockerWithEnv([A: 'b'], 'exit 0\n' + ('echo not run\n' * 50000))
+        Map r = run(rendered, ['bash', '-e', '-o', 'pipefail'])
+        assert r.exit == 0
+        assert !r.output.contains('not run')
+    }
+
+    /**
+     * Make the fake docker print the value of variables in its own environment
+     */
+    void fakeDockerReports(String... names) {
+        File docker = new File(fakeBin, 'docker')
+        docker.text = docker.text.replaceFirst('\n', java.util.regex.Matcher.quoteReplacement(
+            '\necho "docker sees ' + names.collect { it + '=$' + it }.join(' ') + '"\n'))
     }
 
     @Test
