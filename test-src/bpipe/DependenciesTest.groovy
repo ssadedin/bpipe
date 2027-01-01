@@ -147,6 +147,33 @@ class DependenciesTest {
        assert leaves*.values.flatten()*.outputFile*.name.sort() == ['b.txt','d.txt']
     }
 
+    /**
+     * Regression test: a graph that contains an OutputMetaData with a null
+     * canonicalPath (as produced by loading a truncated / half-written output
+     * property file, eg. when a pipeline is hard killed during a save) must not
+     * crash GraphEntry.index() with a NullPointerException. Previously this
+     * crashed with NPE at indexTmp[(String)p.canonicalPath] = e.
+     */
+    @Test
+    void testIndexWithNullCanonicalPath() {
+        OutputMetaData truncated = testFile('truncated.txt','input1.txt')
+        // Simulates an OutputMetaData loaded from a truncated / half-written property
+        // file: OutputMetaData.read() returns early without initializing outputFile
+        // or canonicalPath when the essential outputFile key is missing
+        truncated.outputFile = null
+        truncated.canonicalPath = null
+
+        def graph = Dependencies.instance.computeOutputGraph([a,b,c,d,truncated])
+
+        // Previously threw NullPointerException at indexTmp[(String)p.canonicalPath] = e
+        graph.index(10)
+
+        // Entry with a valid canonical path must still be reachable through the index
+        assert graph.entryForCanonicalPath(new File('a.txt').canonicalPath) != null
+        // The truncated entry simply misses the index (no metadata) instead of crashing
+        assert graph.entryForCanonicalPath(new File('truncated.txt').canonicalPath) == null
+    }
+
     @Test
     void testClone() {
        def result = Dependencies.instance.computeOutputGraph([a,b,c,d])
